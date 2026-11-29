@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from myopyc.cli import main
+from myopyc.config import AppConfig
 
 
 @pytest.mark.parametrize(("flag", "value"), [("--max-seconds", "0"), ("--seconds", "-1")])
@@ -51,3 +53,51 @@ def test_record_accepts_max_seconds_flag(tmp_path: Path, capsys, monkeypatch) ->
     summary_start = out.index("{")
     summary, _ = json.JSONDecoder().raw_decode(out[summary_start:])
     assert summary["status"] == "stopped"
+
+
+def test_record_honors_explicit_zero_flush_interval(tmp_path: Path, monkeypatch) -> None:
+    """`--flush-interval 0` is an explicit value, not a missing one."""
+
+    calls = {"n": 0}
+
+    def fake_monotonic() -> float:
+        value = float(calls["n"])
+        calls["n"] += 1
+        return value
+
+    monkeypatch.setattr("myopyc.cli.time.monotonic", fake_monotonic)
+    monkeypatch.setattr("myopyc.cli.time.sleep", lambda _s: None)
+
+    def fake_load_config() -> AppConfig:
+        config = AppConfig()
+        config.recorder.flush_interval_s = 7.0
+        return config
+
+    monkeypatch.setattr("myopyc.cli.load_config", fake_load_config)
+
+    from myopyc.recorder.writer import SessionRecorder
+
+    real_recorder = SessionRecorder
+    captured: dict[str, Any] = {}
+
+    def capture_recorder(*args: Any, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return real_recorder(*args, **kwargs)
+
+    monkeypatch.setattr("myopyc.recorder.writer.SessionRecorder", capture_recorder)
+
+    code = main(
+        [
+            "record",
+            "--max-seconds",
+            "0.5",
+            "--simulate",
+            "1",
+            "--output-dir",
+            str(tmp_path),
+            "--flush-interval",
+            "0",
+        ]
+    )
+    assert code == 0
+    assert captured["flush_interval_s"] == 0.0

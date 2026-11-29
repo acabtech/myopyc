@@ -204,6 +204,9 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
                 report.changed = True
             stream["chunks"] = survivors
             stream["samples"] = sum(int(chunk.get("samples", 0)) for chunk in survivors)
+            lost = report.dropped_samples.get(stream_key, 0)
+            if lost:
+                stream["dropped_samples"] = int(stream.get("dropped_samples", 0)) + lost
 
     # 2. Quarantine chunk files on disk that the manifest never listed (orphans),
     #    including truncated last chunks that were cut off before registration.

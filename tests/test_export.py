@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import zipfile
+from typing import Any
 
 import numpy as np
 import pytest
@@ -83,6 +84,45 @@ def test_npz_export_roundtrips_arrays(recorded_session, tmp_path) -> None:
 def test_npz_export_adds_suffix(recorded_session, tmp_path) -> None:
     written = export_session(recorded_session, tmp_path / "no-suffix", "npz")
     assert written[0].suffix == ".npz"
+
+
+def test_failed_csv_replace_preserves_existing_export(
+    recorded_session, tmp_path, monkeypatch
+) -> None:
+    out = tmp_path / "csv-out"
+    out.mkdir()
+    existing = out / "left_emg.csv"
+    existing.write_text("previous export\n", encoding="utf-8")
+
+    def fail_replace(src: Any, dst: Any) -> None:
+        raise OSError("replace blocked")
+
+    monkeypatch.setattr("myopyc.recorder.export.os.replace", fail_replace)
+
+    with pytest.raises(OSError, match="replace blocked"):
+        export_session(recorded_session, out, "csv")
+
+    assert existing.read_text(encoding="utf-8") == "previous export\n"
+    assert list(out.glob("*.tmp")) == []
+
+
+def test_failed_npz_write_preserves_existing_export(
+    recorded_session, tmp_path, monkeypatch
+) -> None:
+    out = tmp_path / "export.npz"
+    out.write_bytes(b"previous archive")
+
+    def broken_savez(fh: Any, **arrays: Any) -> None:
+        fh.write(b"partial archive")  # fail midway, after opening the temp file
+        raise OSError("write failed")
+
+    monkeypatch.setattr("myopyc.recorder.export.np.savez_compressed", broken_savez)
+
+    with pytest.raises(OSError, match="write failed"):
+        export_session(recorded_session, out, "npz")
+
+    assert out.read_bytes() == b"previous archive"
+    assert not (tmp_path / "export.npz.tmp").exists()
 
 
 def test_export_rejects_unknown_format(recorded_session, tmp_path) -> None:

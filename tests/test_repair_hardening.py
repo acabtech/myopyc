@@ -77,6 +77,38 @@ def test_unknown_stream_kind_readable_chunk_survives(tmp_path: Path) -> None:
     assert entry["samples"] == 2
 
 
+# ---------------------------------------------------------------- issue #19
+
+
+def test_repair_persists_dropped_samples_in_manifest(tmp_path: Path) -> None:
+    """Lost chunks must show up in summaries, not just in the repair report."""
+
+    session_dir = _record_two_flushes(tmp_path)
+    manifest = read_manifest(session_dir)
+    stream = manifest["devices"]["left"]["streams"]["emg"]
+    stream["dropped_samples"] = 7
+    lost_chunk = stream["chunks"][-1]
+    write_manifest(session_dir, manifest)
+    (session_dir / lost_chunk["file"]).unlink()
+
+    report = repair_session(session_dir)
+    lost_samples = int(lost_chunk["samples"])
+
+    assert report.dropped_samples["left/emg"] == lost_samples
+    repaired = read_manifest(session_dir)["devices"]["left"]["streams"]["emg"]
+    assert repaired["samples"] == 2
+    assert repaired["dropped_samples"] == 7 + lost_samples
+    row = next(
+        row for row in SessionReader(session_dir).summary()["streams"] if row["stream"] == "emg"
+    )
+    assert row["dropped"] == 7 + lost_samples
+
+    # Repair is idempotent: the loss is recorded once, not accumulated again.
+    assert repair_session(session_dir).changed is False
+    again = read_manifest(session_dir)["devices"]["left"]["streams"]["emg"]
+    assert again["dropped_samples"] == 7 + lost_samples
+
+
 # ---------------------------------------------------------------- issue #17
 
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -46,6 +48,64 @@ def test_add_marker_after_stop_still_persists(tmp_path) -> None:
     recorder.add_marker(Marker(label="late note", t_ns=5))
     manifest = read_manifest(recorder.session_dir)
     assert manifest["markers"] == [{"label": "late note", "t_ns": 5, "note": ""}]
+
+
+class _OwnerTrackingLock:
+    """Minimal Lock stand-in that reports which thread currently owns it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._owner: int | None = None
+
+    def acquire(self, *args: Any, **kwargs: Any) -> bool:
+        acquired = self._lock.acquire(*args, **kwargs)
+        if acquired:
+            self._owner = threading.get_ident()
+        return acquired
+
+    def release(self) -> None:
+        self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> _OwnerTrackingLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.release()
+
+    def owned_by_current_thread(self) -> bool:
+        return self._owner == threading.get_ident()
+
+
+def test_add_marker_rechecks_manifest_under_write_lock(tmp_path) -> None:
+    """A snapshot captured before stop must not overwrite the final manifest."""
+
+    recorder = _recorder(tmp_path)
+    recorder.stop()
+
+    tracker = _OwnerTrackingLock()
+    object.__setattr__(recorder, "_write_lock", tracker)
+    real_snapshot = recorder._manifest_snapshot
+
+    def snapshot_with_stale_race() -> dict[str, Any]:
+        if not tracker.owned_by_current_thread():
+            # Emulate a snapshot taken before stop() finalised the manifest.
+            stale = real_snapshot()
+            stale["status"] = "recording"
+            stale["stopped_utc"] = None
+            stale["markers"] = []
+            return stale
+        return real_snapshot()
+
+    object.__setattr__(recorder, "_manifest_snapshot", snapshot_with_stale_race)
+    marker = Marker(label="late note", t_ns=5)
+    recorder.add_marker(marker)
+
+    manifest = read_manifest(recorder.session_dir)
+    assert manifest["status"] == "stopped"
+    assert manifest["stopped_utc"] is not None
+    assert manifest["markers"] == [marker.as_dict()]
 
 
 def test_summary_includes_markers(tmp_path) -> None:

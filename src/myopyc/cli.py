@@ -251,7 +251,9 @@ def _cmd_record(args: argparse.Namespace) -> int:
 
     config = load_config()
     output_dir = args.output_dir or config.recorder.output_dir
-    flush_interval = args.flush_interval or config.recorder.flush_interval_s
+    flush_interval = (
+        args.flush_interval if args.flush_interval is not None else config.recorder.flush_interval_s
+    )
 
     manager = DeviceManager()
     ble: list[tuple[str, str]] | None = _parse_ble(args.ble)

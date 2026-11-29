@@ -17,8 +17,9 @@ import hashlib
 import json
 import os
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,32 @@ def _stream_rows(samples: np.ndarray) -> dict[str, np.ndarray]:
     return cols
 
 
+def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
+    """Write to a sibling temp file, then atomically commit it at ``destination``.
+
+    The temp file is fsynced before the rename, so a failed or interrupted
+    export leaves any previously good file at the destination untouched.
+    """
+
+    tmp = destination.with_name(destination.name + ".tmp")
+    try:
+        write(tmp)
+        with tmp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp, destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write_csv_rows(target: Path, header: str, rows: np.ndarray) -> None:
+    """Write one complete CSV file to ``target``."""
+
+    with target.open("w", newline="", encoding="utf-8") as fh:
+        fh.write(f"{header}\n")
+        for row in rows:
+            fh.write(",".join(str(v) for v in row) + "\n")
+
+
 def export_session_csv(session: SessionData, out_dir: Path) -> list[Path]:
     """Write one CSV per device/stream into ``out_dir``; return the paths."""
 
@@ -70,10 +97,7 @@ def export_session_csv(session: SessionData, out_dir: Path) -> list[Path]:
                 [np.asarray(v, dtype=object) if v.dtype == object else v for v in cols.values()],
                 axis=1,
             )
-            with path.open("w", newline="", encoding="utf-8") as fh:
-                fh.write(f"{header}\n")
-                for row in rows:
-                    fh.write(",".join(str(v) for v in row) + "\n")
+            _atomic_write(path, partial(_write_csv_rows, header=header, rows=rows))
             written.append(path)
     return written
 
@@ -86,10 +110,14 @@ def export_session_npz(session: SessionData, out_path: Path) -> Path:
     for key, device in session.devices.items():
         for kind, stream in device.streams.items():
             arrays[f"{key}/{kind.value}"] = stream.samples
-    # numpy's savez_compressed stub types **arrays as bool; silence it since the
-    # runtime signature is savez_compressed(file, *args, **kwds).
-    with out_path.open("wb") as fh:
-        np.savez_compressed(fh, **arrays)  # type: ignore[arg-type]
+
+    def write_arrays(target: Path) -> None:
+        with target.open("wb") as fh:
+            # numpy's savez_compressed stub types **arrays as bool; silence it
+            # since the runtime signature is savez_compressed(file, *args, **kwds).
+            np.savez_compressed(fh, **arrays)  # type: ignore[arg-type]
+
+    _atomic_write(out_path, write_arrays)
     return out_path
 
 
@@ -157,15 +185,14 @@ def export_session_zip(session_dir: Path | str, out_path: Path) -> Path:
         "integrity_version": 1,
         "files": digests,
     }
-    tmp = out_path.with_name(out_path.name + ".tmp")
-    try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+
+    def write_archive(target: Path) -> None:
+        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for rel in _iter_session_files(directory):
                 zf.write(directory / rel, arcname=rel.as_posix())
             zf.writestr(_INTEGRITY_NAME, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        os.replace(tmp, out_path)
-    finally:
-        tmp.unlink(missing_ok=True)
+
+    _atomic_write(out_path, write_archive)
 
     report = verify_session_zip(out_path)
     if not report.ok:

@@ -54,6 +54,35 @@ def test_bad_config_falls_back(tmp_path) -> None:
     assert loaded.devices == []
 
 
+def test_bad_recorder_value_keeps_bindings_and_other_sections(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "version = 1\n"
+        "[[devices]]\n"
+        'mac = "AA:BB"\n'
+        'label = "Left"\n'
+        "slot = 0\n"
+        "[recorder]\n"
+        'flush_interval_s = "high"\n'  # one invalid value
+        "max_ram_bytes = 2048\n"  # a valid sibling value is discarded with the section
+        "[ui]\n"
+        "emg_window_s = 3.5\n"
+        "notch_hz = 50.0\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_config(path)
+
+    assert [(b.mac, b.label, b.slot) for b in loaded.devices] == [("AA:BB", "Left", 0)]
+    assert loaded.recorder.flush_interval_s == 2.0
+    assert loaded.ui.emg_window_s == 3.5
+    assert loaded.ui.notch_hz == 50.0
+    # A later save must not persist defaults over the surviving bindings.
+    saved = tmp_path / "saved.toml"
+    save_config(loaded, saved)
+    assert load_config(saved).devices == loaded.devices
+
+
 def test_binding_update_is_stable(tmp_path) -> None:
     config = AppConfig()
     config.add_or_update_binding("AA:BB", "Left", slot=0)

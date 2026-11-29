@@ -163,10 +163,30 @@ def load_config(path: Path | None = None) -> AppConfig:
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
-        config = AppConfig.from_dict(raw)
-    except (OSError, tomllib.TOMLDecodeError, TypeError, ValueError) as exc:
+    except (OSError, tomllib.TOMLDecodeError) as exc:
         log.warning("could not read %s (%s); using defaults", path, exc)
         return AppConfig()
+
+    # Parse each section on its own: a bad value in [recorder] or [ui] must not
+    # discard saved device bindings (or vice versa).
+    config = AppConfig()
+    sections: tuple[tuple[str, str], ...] = (
+        ("devices", "devices"),
+        ("recorder", "recorder"),
+        ("ui", "ui"),
+    )
+    for section, attribute in sections:
+        try:
+            partial = AppConfig.from_dict({section: raw.get(section, {})})
+        except (TypeError, ValueError, AttributeError) as exc:
+            log.warning("could not read [%s] from %s (%s); using defaults", section, path, exc)
+            continue
+        setattr(config, attribute, getattr(partial, attribute))
+
+    try:
+        config.version = int(raw.get("version", CONFIG_VERSION))
+    except (TypeError, ValueError) as exc:
+        log.warning("could not read config version from %s (%s); using default", path, exc)
 
     for warning in config.validate():
         log.warning("config: %s", warning)

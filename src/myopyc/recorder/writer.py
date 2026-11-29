@@ -222,23 +222,27 @@ class SessionRecorder:
                     pending,
                 )
 
-        with self._lock:
-            prev_status = self._manifest.get("status")
-            prev_stopped_utc = self._manifest.get("stopped_utc")
-            self._manifest["status"] = "stopped"
-            self._manifest["stopped_utc"] = isoformat(utc_now())
-            snapshot = self._manifest_snapshot()
-
-        try:
-            with self._write_lock:
-                write_manifest(self.session_dir, snapshot)
-        except Exception:
+        # Take the final snapshot while holding the write lock, using the same
+        # lock order as every other manifest writer (_write_lock -> _lock). A
+        # concurrent add_marker can then never publish an older snapshot after
+        # this final "stopped" manifest has been committed.
+        with self._write_lock:
             with self._lock:
-                self._manifest["status"] = prev_status
-                self._manifest["stopped_utc"] = prev_stopped_utc
-                self._stopping = True
-                self._stopped = False
-            raise
+                prev_status = self._manifest.get("status")
+                prev_stopped_utc = self._manifest.get("stopped_utc")
+                self._manifest["status"] = "stopped"
+                self._manifest["stopped_utc"] = isoformat(utc_now())
+                snapshot = self._manifest_snapshot()
+
+            try:
+                write_manifest(self.session_dir, snapshot)
+            except Exception:
+                with self._lock:
+                    self._manifest["status"] = prev_status
+                    self._manifest["stopped_utc"] = prev_stopped_utc
+                    self._stopping = True
+                    self._stopped = False
+                raise
 
         with self._lock:
             self._stopped = True
@@ -275,19 +279,28 @@ class SessionRecorder:
 
         Thread-safe; safe before, during, or after recording. While recording
         the marker rides the next atomic manifest rewrite (the next flush or
-        :meth:`stop`); outside a running session it is flushed to
-        ``manifest.json`` immediately, so late annotations survive.
+        :meth:`stop`); outside a running session (including during or after
+        :meth:`stop`) it is flushed immediately, so late annotations survive.
         """
 
         with self._lock:
             self._markers.append(marker)
             self._manifest["markers"] = [m.as_dict() for m in self._markers]
-            snapshot = self._manifest_snapshot()
-        if not self.recording and self._started:
-            # Not running (pre-start or post-stop): flush immediately so late
-            # annotations survive without a subsequent rewrite.
-            with self._write_lock:
-                write_manifest(self.session_dir, snapshot)
+            started = self._started
+
+        if not started:
+            return
+        with self._write_lock:
+            with self._lock:
+                if self.recording:
+                    # The next flush or stop() will carry the marker; no
+                    # out-of-band rewrite is needed while recording.
+                    return
+                # Re-snapshot under the write lock: a stop may have finalised
+                # the manifest since the marker was appended. Writing the
+                # earlier snapshot could resurrect a "recording" status.
+                snapshot = self._manifest_snapshot()
+            write_manifest(self.session_dir, snapshot)
 
     # ------------------------------------------------------------------ resume
     def _load_resume_state(self) -> None:
