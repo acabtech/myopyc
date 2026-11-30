@@ -5,6 +5,22 @@ Keep a Changelog and the project uses semantic versioning.
 
 ## [0.2.0] - 2026-11-22
 
+### Fixed
+
+- Device-lifecycle race fixes: `DeviceManager.add_simulated()`/`add_ble()` now
+  perform the `MAX_DEVICES` capacity check, registration, and `_sources` write
+  under one lock hold (previously the capacity check and `_sources` write were
+  unlocked TOCTOU races against `remove()`), and `subscribe()` guards its
+  callback append with the manager lock. `DlMyoSource` setup retry loops
+  (discovery and connect) now respond to stop requests — the asyncio stop
+  event is created when the thread starts rather than after a successful
+  setup, so `stop()` reliably joins the thread and no late-connecting device
+  streams after being reported stopped. `SimulatedSource` no longer emits a
+  duplicate block at session start: the writer thread's first tick waits one
+  full block after the synchronous first block, so the first interval no
+  longer contains double the declared sample count with overlapping
+  timestamps.
+
 ### Added
 
 - Auto-reconnect policy hardening (v0.2 robustness milestone): the `dl-myo`

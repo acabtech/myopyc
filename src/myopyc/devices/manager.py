@@ -75,7 +75,10 @@ class DeviceManager:
 
     # ------------------------------------------------------------------ wiring
     def subscribe(self, callback: SampleFn) -> None:
-        self._subscribers.append(callback)
+        # Guarded like every other shared-manager mutation: _emit() iterates a
+        # copy of the subscriber list while device threads deliver batches.
+        with self._lock:
+            self._subscribers.append(callback)
 
     def _emit(self, batch: SampleBatch) -> None:
         with self._lock:
@@ -105,39 +108,40 @@ class DeviceManager:
             self._battery[info.key] = None
             self._counts[info.key] = {kind: 0 for kind in StreamKind}
 
-    def _next_key(self, label: str) -> str:
-        with self._lock:
-            return unique_key(label, set(self._info))
-
     # ------------------------------------------------------------------ device creation
     def add_simulated(self, label: str | None = None, *, mac: str | None = None) -> DeviceInfo:
-        if len(self.keys) >= MAX_DEVICES:
-            raise RuntimeError(f"at most {MAX_DEVICES} armbands can stream at once")
-        label = label or f"Arm {len(self.keys) + 1}"
-        key = self._next_key(label)
-        info = DeviceInfo(
-            key=key, label=label, mac=mac or f"SIM-{key.upper()}", name="Simulated Myo"
-        )
-        source = SimulatedSource(
-            info,
-            self._emit,
-            self._on_status,
-            seed=sum(ord(char) for char in key),
-            battery=self._on_battery,
-        )
-        self._register(info)
-        self._sources[key] = source
-        return info
+        # The capacity check, registration and _sources write happen under one
+        # lock hold: two concurrent adds could otherwise both pass the unlocked
+        # MAX_DEVICES check (TOCTOU) and register a third device.
+        with self._lock:
+            if len(self._info) >= MAX_DEVICES:
+                raise RuntimeError(f"at most {MAX_DEVICES} armbands can stream at once")
+            label = label or f"Arm {len(self._info) + 1}"
+            key = unique_key(label, set(self._info))
+            info = DeviceInfo(
+                key=key, label=label, mac=mac or f"SIM-{key.upper()}", name="Simulated Myo"
+            )
+            self._register(info)
+            self._sources[key] = SimulatedSource(
+                info,
+                self._emit,
+                self._on_status,
+                seed=sum(ord(char) for char in key),
+                battery=self._on_battery,
+            )
+            return info
 
     def add_ble(self, mac: str, label: str) -> DeviceInfo:
-        if len(self.keys) >= MAX_DEVICES:
-            raise RuntimeError(f"at most {MAX_DEVICES} armbands can stream at once")
-        key = self._next_key(label)
-        info = DeviceInfo(key=key, label=label, mac=mac, name="Myo")
-        source = DlMyoSource(info, self._emit, self._on_status, self._on_battery)
-        self._register(info)
-        self._sources[key] = source
-        return info
+        # Same atomicity as add_simulated: check + register + _sources write
+        # under one lock hold, racing neither the cap nor remove().
+        with self._lock:
+            if len(self._info) >= MAX_DEVICES:
+                raise RuntimeError(f"at most {MAX_DEVICES} armbands can stream at once")
+            key = unique_key(label, set(self._info))
+            info = DeviceInfo(key=key, label=label, mac=mac, name="Myo")
+            self._register(info)
+            self._sources[key] = DlMyoSource(info, self._emit, self._on_status, self._on_battery)
+            return info
 
     # ------------------------------------------------------------------ lifecycle
     def start(self, key: str | None = None) -> None:

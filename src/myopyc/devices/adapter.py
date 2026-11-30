@@ -117,6 +117,11 @@ class DlMyoSource:
         loop = asyncio.new_event_loop()
         self._loop = loop
         asyncio.set_event_loop(loop)
+        # Create the stop event up front (not after a successful setup): stop()
+        # must be able to wake the thread even while it is still inside
+        # discovery/connect retry loops, before _session() ever reaches
+        # ``await self._stop_event.wait()``.
+        self._stop_event = asyncio.Event()
         try:
             attempt = 0
             while not self._stop_requested:
@@ -143,7 +148,6 @@ class DlMyoSource:
                     self._sleep_before_reconnect(delay)
         finally:
             self._loop = None
-            self._stop_event = None
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             finally:
@@ -158,6 +162,34 @@ class DlMyoSource:
             if remaining <= 0:
                 return
             time.sleep(min(0.25, remaining))
+
+    async def _stoppable_sleep(self, delay_s: float) -> None:
+        """Await ``delay_s`` inside the session loop, but wake on stop.
+
+        ``stop()`` sets the loop's stop event via ``call_soon_threadsafe``; a
+        plain ``asyncio.sleep`` would ignore it, keeping the thread inside
+        discovery/connect retries (and later streaming) after stop() reported
+        the device as stopped. Raises ``RuntimeError`` so the retry loop and
+        the reconnect loop unwind promptly and the join in ``stop()`` succeeds.
+        """
+
+        stop_event = self._stop_event
+        if stop_event is None:  # pragma: no cover - defensive
+            await asyncio.sleep(delay_s)
+            return
+        wait_task = asyncio.ensure_future(stop_event.wait())
+        sleep_task = asyncio.ensure_future(asyncio.sleep(delay_s))
+        try:
+            await asyncio.wait(
+                {wait_task, sleep_task},
+                timeout=delay_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            wait_task.cancel()
+            sleep_task.cancel()
+        if self._stop_requested:
+            raise RuntimeError(f"Myo {self.info.mac} stop requested during setup")
 
     async def _session(self) -> bool:
         """Run one connect/stream session.
@@ -215,7 +247,12 @@ class DlMyoSource:
             await self._release_bluez_connection()
             self._status(self.info.key, "connecting", "retrying discovery")
             for attempt in range(5):
-                await asyncio.sleep(3.0)
+                # Stop-aware wait: a stop request during discovery must abort
+                # the retry loop instead of leaving the thread scanning (and
+                # later streaming) after stop() already reported "stopped".
+                if self._stop_requested:
+                    return False
+                await self._stoppable_sleep(3.0)
                 myo = await Myo.with_mac(self.info.mac)
                 if myo is not None:
                     break
@@ -237,7 +274,10 @@ class DlMyoSource:
             except TimeoutError as exc:
                 last_connect_error = exc
                 self._status(self.info.key, "connecting", f"connect retry {attempt + 1}/3")
-                await asyncio.sleep(3.0)
+                # Stop-aware wait, as in the discovery retry loop above.
+                if self._stop_requested:
+                    raise RuntimeError(f"Myo {self.info.mac} stop requested") from exc
+                await self._stoppable_sleep(3.0)
         if last_connect_error is not None:
             raise RuntimeError(
                 f"Myo {self.info.mac} connect failed: {last_connect_error}"
@@ -254,10 +294,11 @@ class DlMyoSource:
                 await client.set_sleep_mode(SleepMode.NEVER_SLEEP)
             except Exception:
                 log.debug("could not set NEVER_SLEEP for %s", self.info.mac, exc_info=True)
-            self._stop_event = asyncio.Event()
             await client.start()
+
             battery_task = asyncio.create_task(self._battery_loop(client))
             self._status(self.info.key, "streaming", "raw EMG + IMU")
+            assert self._stop_event is not None
             await self._stop_event.wait()
             battery_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
