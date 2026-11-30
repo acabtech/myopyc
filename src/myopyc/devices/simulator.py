@@ -92,6 +92,12 @@ class SimulatedSource:
     def _run(self) -> None:
         emg_per_block = int(self.emg_rate_hz * self.block_seconds)
         imu_per_block = max(1, int(self.imu_rate_hz * self.block_seconds))
+        # Wait for one full block before the thread's first tick: start()
+        # already emitted the first block synchronously, so entering the loop
+        # at ``time.monotonic()`` would fire a second block ~0 ms later with
+        # overlapping ``t_ns`` ranges (doubled sample rate at session start).
+        if self._stop.wait(self.block_seconds):
+            return
         next_tick = time.monotonic()
         while not self._stop.is_set():
             now = time.monotonic()

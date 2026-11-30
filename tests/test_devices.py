@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sys
+import threading
+import time
 
 import numpy as np
 import pytest
 
 from myopyc.devices import adapter as adapter_mod
-from myopyc.devices.manager import DeviceManager
+from myopyc.devices.manager import MAX_DEVICES, DeviceManager
 from myopyc.devices.model import DeviceInfo, SampleBatch
 from myopyc.devices.simulator import SimulatedSource
 from myopyc.streams.schema import (
@@ -50,6 +52,32 @@ def test_simulated_source_emits_emg_and_imu_synchronously() -> None:
     assert not source.running
 
 
+def test_simulator_first_thread_tick_waits_one_block() -> None:
+    """start() emits one block; the thread's first tick must not double it.
+
+    Regression test for the doubled first interval: the loop used to start at
+    ``time.monotonic()`` and fire a second block ~0ms after the synchronous
+    one, with overlapping ``t_ns`` ranges (effective 400 Hz over the first
+    20 ms window). The thread's first tick now happens one block later.
+    """
+    info = DeviceInfo(key="left", label="Left", mac="SIM-LEFT", name="Simulated Myo")
+    batches: list[SampleBatch] = []
+    source = SimulatedSource(info, batches.append)
+    source.start()
+    try:
+        # Immediately after start(): exactly the synchronous first block.
+        emg_rows = sum(int(b.data.size) for b in batches if b.kind is StreamKind.EMG)
+        assert emg_rows == int(source.emg_rate_hz * source.block_seconds)
+    finally:
+        source.stop()
+    assert source._thread is not None
+    source._thread.join(timeout=2.0)
+    # No further EMG rows were emitted before stop: the thread had not yet
+    # reached its first (one-block-delayed) tick.
+    emg_rows_after = sum(int(b.data.size) for b in batches if b.kind is StreamKind.EMG)
+    assert emg_rows_after == emg_rows
+
+
 def test_simulator_event_tick_fires_on_cadence() -> None:
     """Gestures fire only once the cadence expires, then re-arm with a gap."""
 
@@ -81,6 +109,68 @@ def test_simulator_event_tick_fires_on_cadence() -> None:
     next_gap = source._next_event_at - 5.1
     assert 3.9 < next_gap < 10.1
     assert source._event_seq == 1
+
+
+def test_manager_concurrent_adds_respect_device_limit() -> None:
+    """Concurrent add_simulated calls must not register a third device.
+
+    Regression test for the unlocked TOCTOU on the MAX_DEVICES capacity check:
+    both threads used to pass the check before either registered.
+    """
+
+    manager = DeviceManager()
+    results: list[str] = []
+    barrier = threading.Barrier(3)
+
+    def add(index: int) -> None:
+        barrier.wait()
+        try:
+            info = manager.add_simulated(f"Arm {index}")
+            results.append(info.key)
+        except RuntimeError as exc:
+            results.append(str(exc))
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    successes = [r for r in results if not r.startswith("at most")]
+    rejections = [r for r in results if r.startswith("at most")]
+    assert len(manager.keys) == MAX_DEVICES
+    assert len(successes) == MAX_DEVICES
+    assert len(rejections) == 1
+    assert "at most 2 armbands" in rejections[0]
+
+
+def test_manager_concurrent_subscribe_is_not_lost() -> None:
+    """subscribe() from device threads must not lose callbacks to a racy
+    append while _emit() iterates the subscriber list."""
+
+    manager = DeviceManager()
+    received: list[int] = []
+    callbacks: list[int] = []
+    barrier = threading.Barrier(8)
+
+    def subscribe(index: int) -> None:
+        barrier.wait()
+
+        def on_batch(_batch: SampleBatch, index: int = index) -> None:
+            received.append(index)
+
+        manager.subscribe(on_batch)
+        callbacks.append(index)
+
+    threads = [threading.Thread(target=subscribe, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(callbacks) == 8
+    manager._emit(_synth("left", StreamKind.EMG, 1))
+    assert sorted(received) == list(range(8))
 
 
 def test_simulator_events_flow_over_time() -> None:
@@ -362,6 +452,65 @@ def test_thread_main_retries_and_reports_reconnecting(monkeypatch: pytest.Monkey
     assert calls["n"] == 2
     assert delays == [2.0]
     assert ("real", "reconnecting", "link dropped") in statuses
+
+
+def test_stoppable_sleep_wakes_on_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop request during a setup retry wait aborts the wait promptly."""
+
+    async def scenario() -> float:
+        info = DeviceInfo(key="real", label="Real", mac="D2:3B:85:94:32:8E", name="Myo")
+        source = adapter_mod.DlMyoSource.__new__(adapter_mod.DlMyoSource)
+        source.info = info
+        source._stop_requested = False
+        source._stop_event = asyncio.Event()
+
+        loop = asyncio.get_running_loop()
+        # Request stop 50 ms into the 3 s wait.
+        loop.call_later(0.05, source._stop_event.set)
+        # Simulate stop() bookkeeping, which sets the flag on the caller thread.
+        loop.call_later(0.05, setattr, source, "_stop_requested", True)
+
+        started = time.monotonic()
+        with contextlib.suppress(RuntimeError):
+            await source._stoppable_sleep(3.0)
+        return time.monotonic() - started
+
+    elapsed = asyncio.run(scenario())
+    assert elapsed < 1.0, "stop must cut the setup retry wait short"
+
+
+def test_stoppable_sleep_returns_after_delay_without_stop() -> None:
+    """Without a stop request the wait lasts the full delay and does not raise."""
+
+    async def scenario() -> tuple[float, bool]:
+        info = DeviceInfo(key="real", label="Real", mac="D2:3B:85:94:32:8E", name="Myo")
+        source = adapter_mod.DlMyoSource.__new__(adapter_mod.DlMyoSource)
+        source.info = info
+        source._stop_requested = False
+        source._stop_event = asyncio.Event()
+        raised = False
+        try:
+            await source._stoppable_sleep(0.05)
+        except RuntimeError:
+            raised = True
+        return time.monotonic(), raised
+
+    asyncio.run(scenario())
+
+
+def test_adapter_stop_requested_skips_late_discovery_retry() -> None:
+    """With a stop already requested, the setup retry wait refuses to proceed.
+
+    stop() sets ``_stop_requested`` before the thread may have entered a retry
+    loop; the guard must treat that as a stop signal, not keep retrying.
+    """
+
+    source = adapter_mod.DlMyoSource.__new__(adapter_mod.DlMyoSource)
+    source.info = DeviceInfo(key="real", label="Real", mac="D2:3B:85:94:32:8E", name="Myo")
+    source._stop_requested = True
+    source._stop_event = asyncio.Event()
+    with pytest.raises(RuntimeError):
+        asyncio.run(source._stoppable_sleep(0.01))
 
 
 # --------------------------------------------------------------------- events
