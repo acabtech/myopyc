@@ -28,18 +28,17 @@ if TYPE_CHECKING:
     from myopyc.recorder.markers import Marker, MarkerSpec
 
 
-def _parse_ble(values: list[str] | None) -> list[tuple[str, str]]:
-    devices: list[tuple[str, str]] = []
-    for value in values or []:
-        if "=" not in value:
-            raise argparse.ArgumentTypeError(
-                f"--ble expects MAC=label (got {value!r}); MAC addresses contain ':' so use '='"
-            )
-        mac, label = value.split("=", 1)
-        if not mac.strip() or not label.strip():
-            raise argparse.ArgumentTypeError(f"invalid --ble value: {value!r}")
-        devices.append((mac.strip(), label.strip()))
-    return devices
+def _parse_ble(value: str) -> tuple[str, str]:
+    """argparse converter for one ``--ble MAC=LABEL`` value."""
+
+    if "=" not in value:
+        raise argparse.ArgumentTypeError(
+            f"--ble expects MAC=label (got {value!r}); MAC addresses contain ':' so use '='"
+        )
+    mac, label = value.split("=", 1)
+    if not mac.strip() or not label.strip():
+        raise argparse.ArgumentTypeError(f"invalid --ble value: {value!r}")
+    return mac.strip(), label.strip()
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -53,6 +52,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ble",
         action="append",
+        type=_parse_ble,
         metavar="MAC=LABEL",
         help="connect a real Myo (repeatable, max two)",
     )
@@ -88,7 +88,7 @@ def _cmd_gui(args: argparse.Namespace) -> int:
         return run_gui(
             config,
             simulate=args.simulate,
-            ble_devices=_parse_ble(args.ble),
+            ble_devices=args.ble,
             output_dir=args.output_dir,
         )
     except KeyboardInterrupt:
@@ -256,7 +256,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     )
 
     manager = DeviceManager()
-    ble: list[tuple[str, str]] | None = _parse_ble(args.ble)
+    ble: list[tuple[str, str]] | None = args.ble
     if not args.simulate and not ble and sys.stdin.isatty():
         # Plain interactive run: scan and let the user pick from a list.
         ble = _interactive_device_picker(config)

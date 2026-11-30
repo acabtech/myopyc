@@ -78,6 +78,34 @@ class RepairReport:
         }
 
 
+def _record_drop(
+    report: RepairReport,
+    gaps: list[dict[str, Any]],
+    device: str,
+    stream: str,
+    stream_key: str,
+    chunk: dict[str, Any],
+    reason: str,
+) -> None:
+    """Account for one untrustworthy chunk in both the report and manifest gaps."""
+
+    samples = int(chunk.get("samples", 0))
+    report.dropped_samples[stream_key] = report.dropped_samples.get(stream_key, 0) + samples
+    gaps.append(
+        {
+            "device": device,
+            "stream": stream,
+            "reason": reason,
+            # Older/manually written chunks may omit the span; keep the gap
+            # entry present so the sample accounting stays consistent.
+            "t_start_ns": int(chunk.get("t_start_ns", 0)),
+            "t_end_ns": int(chunk.get("t_end_ns", 0)),
+            "samples": samples,
+            "recorded_utc": isoformat(utc_now()),
+        }
+    )
+
+
 def _is_chunk_name(name: str) -> bool:
     return name.startswith("chunk-") and name.endswith(".npy")
 
@@ -150,6 +178,8 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
 
     report.status_before = manifest.get("status")
     devices: dict[str, Any] = manifest.get("devices", {})
+    raw_gaps = manifest.get("gaps")
+    gaps: list[dict[str, Any]] = raw_gaps if isinstance(raw_gaps, list) else []
 
     # Map every chunk the manifest lists to its expected location, keyed by the
     # relative POSIX path (the same string stored in ``chunk["file"]``).
@@ -174,15 +204,15 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
                 if path is None and rel:
                     # Untrusted path: unlist without reading or quarantining it.
                     report.mismatched.append(rel)
-                    report.dropped_samples[stream_key] = report.dropped_samples.get(
-                        stream_key, 0
-                    ) + int(chunk.get("samples", 0))
+                    _record_drop(
+                        report, gaps, device_key, stream_name, stream_key, chunk, "repair-unlisted"
+                    )
                     continue
                 if path is None or not path.is_file():
                     report.unlisted.append(rel or "<empty path>")
-                    report.dropped_samples[stream_key] = report.dropped_samples.get(
-                        stream_key, 0
-                    ) + int(chunk.get("samples", 0))
+                    _record_drop(
+                        report, gaps, device_key, stream_name, stream_key, chunk, "repair-unlisted"
+                    )
                     continue
                 try:
                     kind = StreamKind(stream_name)
@@ -193,9 +223,15 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
                 # have to be readable; _loadable(path, None) checks exactly that.
                 if not _loadable(path, dtype):
                     report.mismatched.append(rel)
-                    report.dropped_samples[stream_key] = report.dropped_samples.get(
-                        stream_key, 0
-                    ) + int(chunk.get("samples", 0))
+                    _record_drop(
+                        report,
+                        gaps,
+                        device_key,
+                        stream_name,
+                        stream_key,
+                        chunk,
+                        "repair-quarantined",
+                    )
                     if not dry_run:
                         _quarantine(session_dir, path, report)
                     continue
@@ -207,6 +243,8 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
             lost = report.dropped_samples.get(stream_key, 0)
             if lost:
                 stream["dropped_samples"] = int(stream.get("dropped_samples", 0)) + lost
+
+    manifest["gaps"] = gaps
 
     # 2. Quarantine chunk files on disk that the manifest never listed (orphans),
     #    including truncated last chunks that were cut off before registration.

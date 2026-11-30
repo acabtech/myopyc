@@ -109,6 +109,73 @@ def test_repair_persists_dropped_samples_in_manifest(tmp_path: Path) -> None:
     assert again["dropped_samples"] == 7 + lost_samples
 
 
+# ---------------------------------------------------------------- issue #25
+
+
+def test_repair_records_gap_for_unlisted_chunk(tmp_path: Path) -> None:
+    session_dir = _record_two_flushes(tmp_path)
+    manifest = read_manifest(session_dir)
+    lost = dict(manifest["devices"]["left"]["streams"]["emg"]["chunks"][-1])
+    write_manifest(session_dir, manifest)
+    (session_dir / lost["file"]).unlink()
+
+    repair_session(session_dir)
+    repaired = read_manifest(session_dir)
+
+    gaps = [gap for gap in repaired["gaps"] if gap.get("reason") == "repair-unlisted"]
+    assert len(gaps) == 1
+    assert gaps[0]["device"] == "left"
+    assert gaps[0]["stream"] == "emg"
+    assert gaps[0]["samples"] == int(lost["samples"])
+    assert gaps[0]["t_start_ns"] == lost["t_start_ns"]
+    assert gaps[0]["t_end_ns"] == lost["t_end_ns"]
+    entry = repaired["devices"]["left"]["streams"]["emg"]
+    assert entry["dropped_samples"] == sum(
+        gap["samples"] for gap in repaired["gaps"] if gap.get("stream") == "emg"
+    )
+    row = next(
+        row for row in SessionReader(session_dir).summary()["streams"] if row["stream"] == "emg"
+    )
+    assert row["dropped"] == entry["dropped_samples"]
+
+
+def test_repair_records_gap_for_quarantined_chunk(tmp_path: Path) -> None:
+    session_dir = _record_two_flushes(tmp_path)
+    manifest = read_manifest(session_dir)
+    lost = dict(manifest["devices"]["left"]["streams"]["emg"]["chunks"][-1])
+    path = session_dir / lost["file"]
+    path.write_bytes(path.read_bytes()[:20])  # valid header, no body
+
+    report = repair_session(session_dir)
+    gaps = [
+        gap
+        for gap in read_manifest(session_dir)["gaps"]
+        if gap.get("reason") == "repair-quarantined"
+    ]
+
+    assert len(gaps) == 1
+    assert gaps[0]["samples"] == int(lost["samples"])
+    assert gaps[0]["t_start_ns"] == lost["t_start_ns"]
+    assert gaps[0]["t_end_ns"] == lost["t_end_ns"]
+    assert report.dropped_samples["left/emg"] == int(lost["samples"])
+
+
+def test_repair_records_gap_for_untrusted_chunk_path(tmp_path: Path) -> None:
+    session_dir = _record_two_flushes(tmp_path)
+    _outside_array(tmp_path / "outside.npy")
+    _inject_chunk(session_dir, "emg", "../outside.npy")  # injected chunks lack a span
+
+    repair_session(session_dir)
+    gaps = [
+        gap for gap in read_manifest(session_dir)["gaps"] if gap.get("reason") == "repair-unlisted"
+    ]
+
+    assert len(gaps) == 1
+    assert gaps[0]["samples"] == 2
+    assert gaps[0]["t_start_ns"] == 0
+    assert gaps[0]["t_end_ns"] == 0
+
+
 # ---------------------------------------------------------------- issue #17
 
 

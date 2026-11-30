@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from myopyc.cli import main
+from myopyc.cli import build_parser, main
 from myopyc.config import AppConfig
 
 
@@ -101,3 +101,32 @@ def test_record_honors_explicit_zero_flush_interval(tmp_path: Path, monkeypatch)
     )
     assert code == 0
     assert captured["flush_interval_s"] == 0.0
+
+
+@pytest.mark.parametrize("command", ["record", "gui"])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("AA:BB:CC", "--ble expects MAC=label"),
+        ("=Left", "invalid --ble value"),
+        ("AA:BB=", "invalid --ble value"),
+    ],
+)
+def test_invalid_ble_value_is_argparse_error(
+    command: str, value: str, message: str, capsys
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main([command, "--ble", value])
+
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "usage:" in err
+    assert "argument --ble:" in err
+    assert message in err
+
+
+def test_ble_values_are_converted_during_parsing() -> None:
+    args = build_parser().parse_args(
+        ["record", "--ble", "AA:BB=Left", "--ble", "CC:DD=Right=2", "--simulate", "1"]
+    )
+    assert args.ble == [("AA:BB", "Left"), ("CC:DD", "Right=2")]

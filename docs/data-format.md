@@ -201,7 +201,7 @@ A gap entry in the top-level `gaps` array:
 |---|---|
 | `device` | Device key whose stream lost samples. |
 | `stream` | Stream kind that lost samples. |
-| `reason` | `"ram-buffer-overflow"` in v1. New reasons may be added (append-only); readers must tolerate unknown reasons. |
+| `reason` | `"ram-buffer-overflow"` for live RAM drops; `"repair-unlisted"` / `"repair-quarantined"` for chunks removed by repair. New reasons may be added (append-only); readers must tolerate unknown reasons. |
 | `t_start_ns` / `t_end_ns` | Host-monotonic span of the *dropped* samples — this is the interval of the timeline with no data. |
 | `samples` | Number of dropped records. |
 | `recorded_utc` | When the drop was recorded. |
