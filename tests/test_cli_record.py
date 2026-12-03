@@ -130,3 +130,73 @@ def test_ble_values_are_converted_during_parsing() -> None:
         ["record", "--ble", "AA:BB=Left", "--ble", "CC:DD=Right=2", "--simulate", "1"]
     )
     assert args.ble == [("AA:BB", "Left"), ("CC:DD", "Right=2")]
+
+
+# ---------------------------------------------------------------- issue #30
+
+
+def test_gui_only_flags_allowed_without_subcommand(monkeypatch) -> None:
+    """`myopyc --simulate ...` defaults to gui instead of aborting on parse."""
+
+    captured: dict[str, Any] = {}
+
+    def fake_gui(args) -> int:
+        captured.update(vars(args))
+        return 0
+
+    monkeypatch.setattr("myopyc.cli._cmd_gui", fake_gui)
+
+    code = main(["--simulate", "1", "--ble", "AA:BB=Left", "--debug"])
+
+    assert code == 0
+    assert captured["simulate"] == 1
+    assert captured["ble"] == [("AA:BB", "Left")]
+    assert captured["debug"] is True
+    assert captured["func"].__name__ == "fake_gui"
+
+
+def test_bare_simulate_flag_means_one_device(monkeypatch) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr("myopyc.cli._cmd_gui", lambda args: captured.update(vars(args)) or 0)
+
+    assert main(["--simulate"]) == 0
+    assert captured["simulate"] == 1
+
+
+def test_unknown_args_still_rejected_without_subcommand() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--definitely-not-a-flag"])
+    assert excinfo.value.code == 2
+
+
+def test_unknown_args_still_rejected_on_subcommand(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["sessions", "--definitely-not-a-flag"])
+    assert excinfo.value.code == 2
+
+
+# ---------------------------------------------------------------- issue #38
+
+
+@pytest.mark.parametrize(
+    ("argv", "command"),
+    [
+        (["inspect", "session", "--debug"], "inspect"),
+        (["inspect", "--debug", "session"], "inspect"),
+        (["export", "session", "--debug"], "export"),
+        (["export", "--debug", "session"], "export"),
+        (["sessions", "--debug"], "sessions"),
+        (["devices", "--debug"], "devices"),
+        (["gui", "--debug"], "gui"),
+        (["record", "--debug"], "record"),
+    ],
+)
+def test_debug_flag_accepted_on_all_subcommands(argv: list[str], command: str) -> None:
+    args = build_parser().parse_args(argv)
+    assert args.debug is True
+    assert args.command == command
+
+
+def test_debug_defaults_false_on_non_gui_subcommands() -> None:
+    args = build_parser().parse_args(["sessions"])
+    assert args.debug is False

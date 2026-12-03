@@ -41,14 +41,19 @@ def _parse_ble(value: str) -> tuple[str, str]:
     return mac.strip(), label.strip()
 
 
-def _add_common(parser: argparse.ArgumentParser) -> None:
+def _add_simulate(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--simulate",
         type=int,
+        nargs="?",
+        const=1,
         default=0,
         metavar="N",
-        help="number of simulated armbands (0-2, default: 0)",
+        help="number of simulated armbands (0-2, default: 0; bare flag = 1)",
     )
+
+
+def _add_ble(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ble",
         action="append",
@@ -56,6 +61,11 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         metavar="MAC=LABEL",
         help="connect a real Myo (repeatable, max two)",
     )
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    _add_simulate(parser)
+    _add_ble(parser)
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -68,7 +78,17 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="seconds between RAM-to-disk chunk flushes",
     )
-    parser.add_argument("--debug", action="store_true", help="verbose logging")
+    _add_debug(parser, suppress=True)
+
+
+def _add_debug(parser: argparse.ArgumentParser, *, suppress: bool = False) -> None:
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        # SUPPRESS keeps a subparser from resetting a top-level --debug.
+        default=argparse.SUPPRESS if suppress else False,
+        help="verbose logging",
+    )
 
 
 def _setup_logging(debug: bool) -> None:
@@ -384,6 +404,10 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="myopyc", description=__doc__)
     parser.add_argument("--version", action="version", version=f"myopyc {__version__}")
+    # Hoisted so GUI-only flags can appear before the (defaulted) gui subcommand.
+    _add_simulate(parser)
+    _add_ble(parser)
+    _add_debug(parser)
     sub = parser.add_subparsers(dest="command")
 
     gui = sub.add_parser("gui", help="launch the desktop application")
@@ -427,6 +451,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="reconcile chunks against the manifest before inspecting "
         "(recover a crash-interrupted session)",
     )
+    _add_debug(inspect, suppress=True)
     inspect.set_defaults(func=_cmd_inspect)
 
     export = sub.add_parser("export", help="export a recorded session for analysis")
@@ -443,22 +468,30 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="output directory (csv) or archive file (npz/zip); default: <session>-export",
     )
+    _add_debug(export, suppress=True)
     export.set_defaults(func=_cmd_export)
 
     sessions = sub.add_parser("sessions", help="list recorded sessions")
     sessions.add_argument("--output-dir", type=Path, default=None)
+    _add_debug(sessions, suppress=True)
     sessions.set_defaults(func=_cmd_sessions)
 
     devices = sub.add_parser("devices", help="scan for Myo armbands and save bindings for a pick")
+    _add_debug(devices, suppress=True)
     devices.set_defaults(func=_cmd_devices)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw = sys.argv[1:] if argv is None else list(argv)
+    # Lenient first pass so GUI-only flags don't abort before the no-subcommand
+    # reparse below; the strict reparse still rejects unknown arguments.
+    args, _unknown = parser.parse_known_args(raw)
     if getattr(args, "func", None) is None:
         # Default to the GUI; devices come from --simulate/--ble or saved bindings.
-        args = parser.parse_args(["gui", *(argv or [])])
+        args = parser.parse_args(["gui", *raw])
+    else:
+        args = parser.parse_args(raw)
     _setup_logging(getattr(args, "debug", False))
     return int(args.func(args))
