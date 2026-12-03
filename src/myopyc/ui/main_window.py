@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -384,6 +385,8 @@ class MainWindow(QtWidgets.QMainWindow):
             imu_window_s=self.config.ui.imu_window_s,
         )
         view.emg.set_derived_visible(self.config.ui.derived_channels)
+        # Apply the configured notch; non-positive disables it (set_notch_hz semantics).
+        view.emg.set_notch_hz(self.config.ui.notch_hz)
         return view
 
     def _on_playback_scrub(self, value: int) -> None:
@@ -417,6 +420,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ devices
     def _add_simulated(self) -> None:
+        if self._recorder is not None:
+            # The running SessionRecorder has a fixed device set; samples from
+            # a device added now would be silently dropped from the session.
+            self.statusBar().showMessage("stop the current recording before adding armbands", 4000)
+            return
         try:
             label = (
                 ("Left", "Right")[len(self.manager.keys)] if len(self.manager.keys) < 2 else None
@@ -506,6 +514,11 @@ class MainWindow(QtWidgets.QMainWindow):
         _call_on_ui_thread(self, lambda: on_results(macs))
 
     def _connect_ble_device(self, mac: str, label: str) -> None:
+        if self._recorder is not None:
+            # The running SessionRecorder has a fixed device set; samples from
+            # a device added now would be silently dropped from the session.
+            self.statusBar().showMessage("stop the current recording before adding armbands", 4000)
+            return
         try:
             info = self.manager.add_ble(mac, label)
         except Exception as exc:
@@ -588,7 +601,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def _toggle_notch(self, checked: bool) -> None:
         """Set per-channel notch frequency used by derived EMG overlays."""
 
-        notch_hz = 60.0 if checked else 0.0
+        # Round-trip the configured frequency instead of hardcoding 60 Hz;
+        # unchecking disables notching (0), matching set_notch_hz semantics.
+        notch_hz = float(self.config.ui.notch_hz) if checked else 0.0
+        if checked and (notch_hz <= 0.0 or not math.isfinite(notch_hz)):
+            notch_hz = 60.0
         self.config.ui.notch_hz = notch_hz
         for view in self._views.values():
             view.emg.set_notch_hz(notch_hz)
@@ -596,7 +613,7 @@ class MainWindow(QtWidgets.QMainWindow):
             save_config(self.config)
         except OSError:
             log.exception("could not persist notch toggle")
-        self.statusBar().showMessage(f"notch {'60 Hz' if checked else 'off'}", 4000)
+        self.statusBar().showMessage(f"notch {notch_hz:g} Hz" if checked else "notch off", 4000)
 
     def _toggle_gesture_annotations(self, checked: bool) -> None:
         self.config.ui.gesture_annotations = checked

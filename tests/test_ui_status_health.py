@@ -524,3 +524,103 @@ def test_no_overflow_warning_when_not_recording(qapp: QtWidgets.QApplication) ->
         assert "dropped 0" in line
     finally:
         _close(window)
+
+
+# ---------------------------------------------------------------- issue #36
+
+
+def test_make_view_applies_configured_notch(qapp: QtWidgets.QApplication) -> None:
+    config = _config()
+    config.ui.notch_hz = 50.0
+    window = MainWindow(config, simulate=0)
+    try:
+        info = window.manager.add_simulated("Left")
+        view = window._make_view(info)
+        assert view.emg._notch_hz == 50.0
+    finally:
+        _close(window)
+
+
+def test_make_view_nonpositive_notch_disables(qapp: QtWidgets.QApplication) -> None:
+    config = _config()
+    config.ui.notch_hz = 0.0
+    window = MainWindow(config, simulate=0)
+    try:
+        info = window.manager.add_simulated("Left")
+        view = window._make_view(info)
+        assert view.emg._notch_hz is None
+    finally:
+        _close(window)
+
+
+def test_toggle_notch_uses_configured_frequency_not_hardcoded_60(
+    qapp: QtWidgets.QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("myopyc.ui.main_window.save_config", lambda _cfg: None)
+    config = _config()
+    config.ui.notch_hz = 50.0
+    window = MainWindow(config, simulate=0)
+    try:
+        info = window.manager.add_simulated("Left")
+        window._mount_view(info)
+        view = window._views[info.key]
+
+        window._toggle_notch(True)
+        assert view.emg._notch_hz == 50.0  # not hardcoded 60
+
+        window._toggle_notch(False)
+        assert view.emg._notch_hz is None
+    finally:
+        _close(window)
+
+
+# ---------------------------------------------------------------- issue #35
+
+
+def test_refuse_add_simulated_while_recording(
+    qapp: QtWidgets.QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    window = MainWindow(_config(), simulate=0, output_dir=tmp_path)
+    try:
+        window.manager.add_simulated("Left")
+        window._start_recording()
+        assert window._recorder is not None
+        before = len(window.manager.keys)
+        added = []
+        monkeypatch.setattr(window.manager, "add_simulated", lambda label: added.append(label))
+
+        window._add_simulated()
+
+        assert added == []  # nothing added
+        assert len(window.manager.keys) == before
+        assert (
+            "stop the current recording before adding armbands"
+            in window.statusBar().currentMessage()
+        )
+    finally:
+        _close(window)
+
+
+def test_refuse_connect_ble_while_recording(
+    qapp: QtWidgets.QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    window = MainWindow(_config(), simulate=0, output_dir=tmp_path)
+    try:
+        window.manager.add_simulated("Left")
+        window._start_recording()
+        assert window._recorder is not None
+        added = []
+        monkeypatch.setattr(
+            window.manager, "add_ble", lambda mac, label: added.append((mac, label))
+        )
+        monkeypatch.setattr("myopyc.ui.main_window.save_config", lambda _cfg: None)
+
+        window._connect_ble_device("AA:BB:CC:DD:EE:FF", "Myo")
+
+        assert added == []
+        assert (
+            "stop the current recording before adding armbands"
+            in window.statusBar().currentMessage()
+        )
+    finally:
+        _close(window)
