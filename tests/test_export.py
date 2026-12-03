@@ -237,3 +237,27 @@ def test_cli_export_zip(tmp_path, recorded_session, capsys) -> None:
     assert out.endswith(".zip")
     report = verify_session_zip(out)
     assert report.ok
+
+
+def test_zip_export_failed_verification_leaves_destination_untouched(
+    recorded_session, tmp_path, monkeypatch
+) -> None:
+    """Issue #32: a failed post-write check must not commit a corrupt archive."""
+
+    from myopyc.recorder import export as export_module
+
+    out = tmp_path / "stale.zip"
+    out.write_bytes(b"previously good archive")
+
+    def failing_verify(target) -> None:
+        report = export_module.ZipIntegrityReport(archive=target, ok=False, checked=1)
+        report.corrupted.append("manifest.json")
+        raise RuntimeError(f"integrity check failed on freshly written {out}: {report.as_dict()}")
+
+    monkeypatch.setattr(export_module, "verify_session_zip", failing_verify)
+    with pytest.raises(RuntimeError, match="integrity check failed"):
+        export_session(recorded_session, out, "zip")
+
+    # The stale archive is untouched and no corrupt temp file is left behind.
+    assert out.read_bytes() == b"previously good archive"
+    assert not (tmp_path / "stale.zip.tmp").exists()

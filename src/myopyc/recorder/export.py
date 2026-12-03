@@ -55,11 +55,18 @@ def _stream_rows(samples: np.ndarray) -> dict[str, np.ndarray]:
     return cols
 
 
-def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
+def _atomic_write(
+    destination: Path,
+    write: Callable[[Path], None],
+    verify: Callable[[Path], None] | None = None,
+) -> None:
     """Write to a sibling temp file, then atomically commit it at ``destination``.
 
     The temp file is fsynced before the rename, so a failed or interrupted
     export leaves any previously good file at the destination untouched.
+    If ``verify`` is given, it is called with the temp file path before the
+    commit; raising there deletes the temp file and leaves ``destination``
+    untouched, so a failed check never commits a corrupt artifact.
     """
 
     tmp = destination.with_name(destination.name + ".tmp")
@@ -67,6 +74,8 @@ def _atomic_write(destination: Path, write: Callable[[Path], None]) -> None:
         write(tmp)
         with tmp.open("rb") as handle:
             os.fsync(handle.fileno())
+        if verify is not None:
+            verify(tmp)
         os.replace(tmp, destination)
     finally:
         tmp.unlink(missing_ok=True)
@@ -170,7 +179,7 @@ def export_session_zip(session_dir: Path | str, out_path: Path) -> Path:
 
     The archive contains ``manifest.json``, every recorded chunk file and the
     generated ``INTEGRITY.json`` mapping each archived member to its SHA-256
-    digest. The freshly written archive is verified before being returned, so
+    digest. The freshly written archive is verified before being committed, so
     an export that silently corrupts data fails loudly at export time.
     """
 
@@ -192,13 +201,16 @@ def export_session_zip(session_dir: Path | str, out_path: Path) -> Path:
                 zf.write(directory / rel, arcname=rel.as_posix())
             zf.writestr(_INTEGRITY_NAME, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
-    _atomic_write(out_path, write_archive)
+    def verify_archive(target: Path) -> None:
+        report = verify_session_zip(target)
+        if not report.ok:
+            raise RuntimeError(
+                f"integrity check failed on freshly written {out_path}: {report.as_dict()}"
+            )
 
-    report = verify_session_zip(out_path)
-    if not report.ok:
-        raise RuntimeError(
-            f"integrity check failed on freshly written {out_path}: {report.as_dict()}"
-        )
+    # Verify before the rename commits: a failed check leaves the destination
+    # untouched (and the temp file removed) instead of a corrupt archive.
+    _atomic_write(out_path, write_archive, verify_archive)
     return out_path
 
 

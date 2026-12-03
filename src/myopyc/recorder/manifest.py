@@ -105,11 +105,14 @@ def write_manifest(session_dir: Path, manifest: Mapping[str, Any]) -> Path:
 
     target = Path(session_dir) / MANIFEST_NAME
     tmp = target.with_suffix(".json.tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(manifest, indent=2, sort_keys=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, target)
+    try:
+        with tmp.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(manifest, indent=2, sort_keys=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
     fsync_directory(target.parent)
     return target
 

@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Crash-safety of the recorder flush/finalisation paths: a failed manifest
+  write no longer leaves a stale `manifest.json.tmp` in the session directory;
+  a failed manifest write during a flush now rolls back the in-memory chunk
+  registration, removes the just-written chunk files and requeues the samples
+  so valid fsynced data can no longer be orphaned (and quarantined) by repair;
+  a stop that could not drain pending buffers finalises the manifest as
+  `stopped_incomplete` with a `pending_samples` count instead of a clean
+  `stopped`; and a failed export integrity check no longer commits a corrupt
+  archive at the destination path (verification now runs before the commit).
+
 ## [0.2.0] - 2026-11-22
 
 ### Fixed

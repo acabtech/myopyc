@@ -206,6 +206,7 @@ class SessionRecorder:
         # Drain until quiescent. New add() calls are rejected while stopping so
         # samples accepted before this point are either flushed or, on persistent
         # write failure, remain buffered and reported.
+        pending_samples = 0
         for _ in range(10):
             self._flush_all()
             with self._lock:
@@ -216,21 +217,32 @@ class SessionRecorder:
         else:
             with self._lock:
                 pending = sum(len(self._buffers[key]) for key in self._buffers)
-            if pending:
-                log.error(
-                    "could not flush %d pending buffer(s) during stop; data retained in memory only",
-                    pending,
-                )
+                if pending:
+                    pending_samples = sum(
+                        int(a.size) for key in self._buffers for a in self._buffers[key]
+                    )
+                    log.error(
+                        "could not flush %d pending buffer(s) during stop; data retained in memory only",
+                        pending,
+                    )
 
         # Take the final snapshot while holding the write lock, using the same
         # lock order as every other manifest writer (_write_lock -> _lock). A
         # concurrent add_marker can then never publish an older snapshot after
-        # this final "stopped" manifest has been committed.
+        # this final manifest has been committed.
         with self._write_lock:
             with self._lock:
                 prev_status = self._manifest.get("status")
                 prev_stopped_utc = self._manifest.get("stopped_utc")
-                self._manifest["status"] = "stopped"
+                if pending_samples:
+                    # Distinct terminal status: the durable data ends at the
+                    # last completed flush, so the session must never be read
+                    # as a cleanly "stopped" recording (append-only optional
+                    # field per the data-format contract).
+                    self._manifest["status"] = "stopped_incomplete"
+                    self._manifest["pending_samples"] = pending_samples
+                else:
+                    self._manifest["status"] = "stopped"
                 self._manifest["stopped_utc"] = isoformat(utc_now())
                 snapshot = self._manifest_snapshot()
 
@@ -240,6 +252,8 @@ class SessionRecorder:
                 with self._lock:
                     self._manifest["status"] = prev_status
                     self._manifest["stopped_utc"] = prev_stopped_utc
+                    if pending_samples:
+                        self._manifest.pop("pending_samples", None)
                     self._stopping = True
                     self._stopped = False
                 raise
@@ -433,6 +447,11 @@ class SessionRecorder:
                 new_chunks.append((key, chunk_meta))
                 written.append((key, arrays))
 
+            # Tentatively register the new chunks in memory, but commit the
+            # registration only once a manifest referencing them is durably
+            # written; otherwise a failed manifest write would leave fsynced
+            # chunk files on disk that repair_session would quarantine as
+            # orphans (valid data destroyed by the recovery path).
             with self._lock:
                 for key, chunk_meta in new_chunks:
                     self._chunks[key].append(chunk_meta)
@@ -440,7 +459,29 @@ class SessionRecorder:
                     self._written[key] += int(chunk_meta["samples"])
                 self._refresh_manifest_counters()
                 snapshot = self._manifest_snapshot()
-            write_manifest(self.session_dir, snapshot)
+
+            try:
+                write_manifest(self.session_dir, snapshot)
+            except Exception:
+                with self._lock:
+                    for key, chunk_meta in reversed(new_chunks):
+                        self._chunks[key].pop()
+                        self._chunk_index[key] -= 1
+                        self._written[key] -= int(chunk_meta["samples"])
+                    self._refresh_manifest_counters()
+                for _key, chunk_meta in new_chunks:
+                    path = self.session_dir / str(chunk_meta["file"])
+                    try:
+                        path.unlink()
+                    except OSError:
+                        log.warning("could not remove uncommitted chunk %s", path, exc_info=True)
+                # Requeue the drained samples so the next flush retries them.
+                with self._lock:
+                    for key, arrays in written:
+                        self._buffers[key][:0] = arrays
+                        self._buffer_bytes[key] += sum(int(a.nbytes) for a in arrays)
+                        self._enforce_ram_cap(key)
+                raise
 
             if written:
                 total = sum(int(a.size) for _, arrays in written for a in arrays)
