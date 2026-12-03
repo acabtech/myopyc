@@ -62,7 +62,8 @@ Top-level keys (v1):
 | `app_version` | string | `myopyc.__version__` that wrote the session. |
 | `created_utc` | string | ISO-8601 UTC start time, millisecond precision, `Z` suffix. |
 | `stopped_utc` | string \| null | Finalisation time; `null` while recording. |
-| `status` | string | `"recording"`, `"stopped"`, or `"repaired"`. |
+| `status` | string | `"recording"`, `"stopped"`, `"stopped_incomplete"`, or `"repaired"`. |
+| `pending_samples` | integer | Optional; only present with `status="stopped_incomplete"` — the number of accepted samples that could not be flushed to disk during finalisation. Append-only optional field; readers must treat its absence as 0. |
 | `timebase` | string | Always `"host-monotonic-ns"`; see [Timebase](#timebase-and-t_ns). |
 | `notes` | string | Optional free-text session note (operator/protocol/context), added as an append-only optional top-level field in v0.2. Absent/empty means no note; readers must treat a missing field as `""`. |
 | `chunking` | object | `{ "mode": "time", "flush_interval_s": <float>, "max_ram_bytes": <int> }` — the recorder settings that produced this session. |

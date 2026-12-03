@@ -10,6 +10,7 @@ import pytest
 
 from myopyc.recorder import writer as writer_module
 from myopyc.recorder.manifest import read_manifest, write_manifest
+from myopyc.recorder.reader import SessionReader
 from myopyc.recorder.writer import SessionRecorder, resume_recorder
 from myopyc.streams.schema import StreamKind
 from tests.conftest import make_emg
@@ -177,3 +178,86 @@ def test_flush_fsyncs_chunk_and_manifest_before_commit(tmp_path: Path, monkeypat
     assert any(path.endswith("manifest.json.tmp") for path in synced)
     assert any(Path(path).name == "emg" for path in synced)  # chunk's directory
     assert any(Path(path).name == recorder.session_dir.name for path in synced)
+
+
+# ---------------------------------------------------------------- issue #39
+
+
+def test_write_manifest_failure_leaves_no_tmp_file(tmp_path: Path, monkeypatch) -> None:
+    """Issue #39: a failed manifest write must not leave a stale .tmp file."""
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise PermissionError("simulated permission failure")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(PermissionError):
+        write_manifest(tmp_path, {"status": "recording", "devices": {}})
+
+    assert not (tmp_path / "manifest.json.tmp").exists()
+    assert not (tmp_path / "manifest.json").exists()
+
+
+# ---------------------------------------------------------------- issue #37
+
+
+def test_flush_manifest_failure_rolls_back_chunk_registration(tmp_path: Path, monkeypatch) -> None:
+    """Issue #37: chunks are registered only once their manifest write succeeds."""
+
+    recorder = _recorder(tmp_path)
+    recorder.start()
+    recorder.add(make_emg("left", count=2, start_seq=0, t0=1_000_000_000))
+
+    real_write = writer_module.write_manifest
+
+    def failing_write(session_dir: Path, manifest: dict) -> Path:
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(writer_module, "write_manifest", failing_write)
+    with pytest.raises(OSError):
+        recorder._flush_all()
+
+    chunk_dir = recorder.session_dir / "devices" / "left" / "emg"
+    assert list(chunk_dir.glob("chunk-*.npy")) == []  # no orphan on disk
+    with recorder._lock:
+        assert recorder._chunks[EMG_KEY] == []  # in-memory registration rolled back
+        assert recorder._chunk_index[EMG_KEY] == 0
+        assert recorder._written[EMG_KEY] == 0
+        assert sum(a.size for a in recorder._buffers[EMG_KEY]) == 2  # requeued
+
+    # A later flush retries and commits manifest + chunk together.
+    monkeypatch.setattr(writer_module, "write_manifest", real_write)
+    recorder._flush_all()
+    recorder.stop()
+
+    manifest = read_manifest(recorder.session_dir)
+    emg = manifest["devices"]["left"]["streams"]["emg"]
+    assert emg["samples"] == 2
+    assert [Path(chunk["file"]).name for chunk in emg["chunks"]] == ["chunk-00000.npy"]
+    assert sorted(p.name for p in chunk_dir.glob("chunk-*.npy")) == ["chunk-00000.npy"]
+
+
+# ---------------------------------------------------------------- issue #33
+
+
+def test_stop_records_incomplete_status_when_buffers_cannot_be_flushed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Issue #33: finalising with unflushable samples must not report 'stopped'."""
+
+    recorder = _recorder(tmp_path)
+    recorder.start()
+    recorder.add(make_emg("left", count=2, start_seq=0, t0=1_000_000_000))
+
+    def failing_write(key, arrays):
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(recorder, "_write_chunk", failing_write)
+    session_dir = recorder.stop()
+
+    manifest = read_manifest(session_dir)
+    assert manifest["status"] == "stopped_incomplete"
+    assert manifest["pending_samples"] == 2
+    assert manifest["devices"]["left"]["streams"]["emg"]["samples"] == 0
+
+    # Downstream tooling surfaces the distinct status instead of a clean stop.
+    assert SessionReader(session_dir).summary()["status"] == "stopped_incomplete"
