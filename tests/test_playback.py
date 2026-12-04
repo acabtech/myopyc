@@ -344,3 +344,39 @@ def test_manifest_round_trip_after_playback(qapp, tmp_path) -> None:
     assert emg.size == 40
     assert list(emg["seq"]) == list(range(40))
     assert reader.manifest["status"] == "stopped"
+
+
+def test_render_uses_configured_per_kind_windows(
+    qapp, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#34: playback honors configured emg/imu window sizes, not hardcoded 6s."""
+
+    recorder = _recorded_session(tmp_path)
+    directory = recorder.session_dir
+
+    import myopyc.ui.playback as playback_mod
+
+    original = playback_mod._window_slice
+    windows: list[float] = []
+
+    def spy(samples, playhead_ns, window_s=6.0):
+        windows.append(window_s)
+        return original(samples, playhead_ns, window_s)
+
+    monkeypatch.setattr(playback_mod, "_window_slice", spy)
+
+    controller = PlaybackController(
+        None,
+        emg_window_s=10.0,
+        imu_window_s=3.0,
+        on_mount_views=lambda k: None,
+        on_close_views=lambda: None,
+    )
+    try:
+        assert controller.open_session(directory) is True
+    finally:
+        controller.close_session()
+
+    assert 10.0 in windows  # EMG uses emg_window_s
+    assert 3.0 in windows  # IMU uses imu_window_s
+    assert 6.0 not in windows  # not the hardcoded default

@@ -636,3 +636,35 @@ def test_adapter_unknown_pose_name_is_dropped(_real_classifier_enum: None) -> No
     assert events == []
     # The sequence counter stays untouched so ordering never skips.
     assert source._event_seq == 0
+
+
+def test_on_emg_two_samples_distinct_monotonic_timestamps(monkeypatch) -> None:
+    """#31: the two EMG samples per packet get distinct, ordered timestamps."""
+
+    info = DeviceInfo(key="left", label="Left", mac="AA:BB", name="Myo")
+    batches: list[SampleBatch] = []
+    source = adapter_mod.DlMyoSource.__new__(adapter_mod.DlMyoSource)  # no dl-myo needed
+    source.info = info
+    source._emit = batches.append
+    source._emg_seq = 0
+
+    monkeypatch.setattr(adapter_mod.time, "monotonic_ns", lambda: 1_000_000_000)
+
+    class _Emg:
+        def __init__(self) -> None:
+            self.sample1 = list(range(8))
+            self.sample2 = list(range(8, 16))
+
+    source._on_emg(_Emg())
+
+    assert len(batches) == 1
+    rows = batches[0].data
+    assert len(rows) == 2
+    t0, t1 = int(rows["t_ns"][0]), int(rows["t_ns"][1])
+    assert t0 != t1
+    assert t1 > t0  # monotonic within packet
+    assert t1 - t0 == 5_000_000  # ~200 Hz per-sample period
+    assert list(rows["seq"]) == [0, 1]
+    # sample1 -> first row, sample2 -> second row
+    assert list(rows["ch1"]) == [0, 8]
+    assert source._emg_seq == 2

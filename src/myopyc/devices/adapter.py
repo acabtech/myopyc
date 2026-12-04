@@ -32,6 +32,9 @@ EmitFn = Callable[[SampleBatch], None]
 StatusFn = Callable[[str, str, str | None], None]
 BatteryFn = Callable[[str, int], None]
 
+# Two consecutive ~200 Hz EMG samples per notification => 5 ms per sample.
+_EMG_PERIOD_NS = 5_000_000
+
 _INSTALL_HINT = (
     "dl-myo is not installed. Install the hardware extra: pip install 'myopyc[hardware]'"
 )
@@ -348,7 +351,10 @@ class DlMyoSource:
     def _on_emg(self, emg) -> None:
         t_ns = time.monotonic_ns()
         rows = np.empty(2, dtype=EMG_DTYPE)
-        rows["t_ns"] = (t_ns, t_ns)
+        # Each notification carries two consecutive 200 Hz samples; the packet
+        # arrives after sample2, so stamp sample1 one period earlier and keep
+        # rows monotonically ordered within the packet.
+        rows["t_ns"] = (t_ns - _EMG_PERIOD_NS, t_ns)
         rows["seq"] = (self._emg_seq, self._emg_seq + 1)
         for channel in range(8):
             rows[f"ch{channel + 1}"] = (emg.sample1[channel], emg.sample2[channel])

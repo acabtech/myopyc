@@ -337,7 +337,11 @@ class PlaybackController(QtCore.QObject):
             for stream in device.streams.values():
                 if stream.samples.size == 0 or stream.kind is StreamKind.EVENT:
                     continue  # EVENT samples have no continuous plot; manifest summary covers them
-                window = _window_slice(stream.samples, playhead)
+                # Honor configured per-kind scroll windows, matching the live view.
+                window_s = (
+                    self._emg_window_s if stream.kind is StreamKind.EMG else self._imu_window_s
+                )
+                window = _window_slice(stream.samples, playhead, window_s)
                 if window.size:
                     self._live.append(_batch_from_window(key, stream.kind, window))
             view = self._views.get(key)
