@@ -409,7 +409,12 @@ def test_notch_toggle_applies_to_derived_overlays(qapp: QtWidgets.QApplication) 
 
 
 def test_notch_toggle_config_persisted(qapp: QtWidgets.QApplication, tmp_path) -> None:
-    """The notch toggle survives a config save/reload round trip."""
+    """The notch toggle survives a config save/reload round trip.
+
+    Issue #42: notch-off is NOT persisted as notch_hz=0.0 (which would lose the
+    configured frequency); the off state is kept in notch_enabled and the
+    configured frequency is preserved.
+    """
 
     from myopyc.config import load_config, save_config
 
@@ -419,7 +424,8 @@ def test_notch_toggle_config_persisted(qapp: QtWidgets.QApplication, tmp_path) -
         path = tmp_path / "config.toml"
         save_config(window.config, path)
         reloaded = load_config(path)
-        assert reloaded.ui.notch_hz == 0.0
+        assert reloaded.ui.notch_hz != 0.0  # configured frequency not lost
+        assert reloaded.ui.notch_enabled is False  # off state persisted separately
     finally:
         _close(window)
 

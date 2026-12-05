@@ -200,3 +200,14 @@ def test_debug_flag_accepted_on_all_subcommands(argv: list[str], command: str) -
 def test_debug_defaults_false_on_non_gui_subcommands() -> None:
     args = build_parser().parse_args(["sessions"])
     assert args.debug is False
+
+
+def test_sessions_expands_user_in_output_dir(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#44: `sessions` expands `~` in output_dir like `record` does."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    main(["sessions", "--output-dir", "~/nonexistent-sessions"])
+    out = capsys.readouterr().out
+    assert "~" not in out
+    assert str(tmp_path / "nonexistent-sessions") in out

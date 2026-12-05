@@ -220,3 +220,34 @@ def test_reader_refuses_escaping_chunk_path(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="outside session"):
         reader.load_stream("left", "emg")
     assert (tmp_path / "outside.npy").is_file()
+
+
+# ---------------------------------------------------------------- issue #43
+def test_null_chunks_list_does_not_crash_repair_reader_or_resume(tmp_path: Path) -> None:
+    """A manifest with explicit JSON null for `chunks` is treated as empty."""
+
+    from myopyc.recorder.writer import resume_recorder
+
+    session = _record_two_flushes(tmp_path)
+    manifest = read_manifest(session)
+    stream = manifest["devices"]["left"]["streams"]["emg"]
+    stream["chunks"] = None  # truncated / manually-edited / corrupted
+    write_manifest(session, manifest)
+
+    # Reader must not raise TypeError: 'NoneType' object is not iterable.
+    reader = SessionReader(session)
+    assert reader.chunks("left", "emg") == []
+
+    # Repair must not crash, rewrites chunks as [], marks changed.
+    report = repair_session(session)
+    assert report.changed is True
+    reloaded = read_manifest(session)
+    assert reloaded["devices"]["left"]["streams"]["emg"]["chunks"] == []
+
+    # Re-writing a nulled chunks list on resume must not crash.
+    session2 = _record_two_flushes(tmp_path / "second")
+    m2 = read_manifest(session2)
+    m2["devices"]["left"]["streams"]["emg"]["chunks"] = None
+    write_manifest(session2, m2)
+    recorder = resume_recorder(session2)
+    recorder.stop()

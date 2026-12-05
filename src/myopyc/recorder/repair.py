@@ -186,7 +186,7 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
     listed: dict[str, tuple[str, str, dict[str, Any]]] = {}
     for device_key, entry in devices.items():
         for stream_name, stream in entry.get("streams", {}).items():
-            for chunk in stream.get("chunks", []):
+            for chunk in stream.get("chunks") or []:
                 rel = str(chunk.get("file", ""))
                 if rel:
                     listed[rel] = (device_key, stream_name, chunk)
@@ -198,7 +198,14 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
         for stream_name, stream in entry.get("streams", {}).items():
             stream_key = f"{device_key}/{stream_name}"
             survivors: list[dict[str, Any]] = []
-            for chunk in stream.get("chunks", []):
+            if "chunks" not in stream:
+                raw_chunks: Any = []
+                chunks_was_null = False
+            else:
+                raw_chunks = stream["chunks"]
+                chunks_was_null = raw_chunks is None
+            original_chunks: list[dict[str, Any]] = list(raw_chunks) if raw_chunks else []
+            for chunk in original_chunks:
                 rel = str(chunk.get("file", ""))
                 path = contained_chunk_path(session_dir, rel)
                 if path is None and rel:
@@ -236,7 +243,8 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
                         _quarantine(session_dir, path, report)
                     continue
                 survivors.append(chunk)
-            if len(survivors) != len(stream.get("chunks", [])):
+            if chunks_was_null or len(survivors) != len(original_chunks):
+                # A null chunks list is treated as empty and rewritten as [].
                 report.changed = True
             stream["chunks"] = survivors
             stream["samples"] = sum(int(chunk.get("samples", 0)) for chunk in survivors)

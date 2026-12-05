@@ -94,6 +94,9 @@ class DlMyoSource:
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
+            # A previous stop() timed out; don't silently no-op on a wedged thread.
+            log.warning("Myo %s start ignored; BLE thread still alive", self.info.mac)
+            self._status(self.info.key, "stopping", "previous stop did not finish")
             return
         self._stop_requested = False
         self._thread = threading.Thread(
@@ -109,6 +112,12 @@ class DlMyoSource:
             loop.call_soon_threadsafe(stop_event.set)
         if self._thread:
             self._thread.join(timeout=8.0)
+            if self._thread.is_alive():
+                # Thread survived the join timeout; report the wedged state
+                # instead of claiming "stopped" (start() would no-op anyway).
+                log.warning("Myo %s BLE thread did not stop within timeout", self.info.mac)
+                self._status(self.info.key, "stopping", "stop timed out; BLE thread still running")
+                return
         self._status(self.info.key, "stopped", None)
 
     @property

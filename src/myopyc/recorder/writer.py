@@ -345,7 +345,7 @@ class SessionRecorder:
                 if not isinstance(stream_entry, dict):
                     stream_entry = {"chunks": [], "samples": 0, "dropped_samples": 0}
                     streams[kind.value] = stream_entry
-                chunks = list(stream_entry.get("chunks", []))
+                chunks = list(stream_entry.get("chunks") or [])
                 self._chunks[skey] = chunks
                 self._written[skey] = int(stream_entry.get("samples", 0))
                 self._dropped[skey] = int(stream_entry.get("dropped_samples", 0))

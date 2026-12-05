@@ -92,7 +92,7 @@ class SessionReader:
     def chunks(self, device: str, kind: StreamKind | str) -> list[dict[str, Any]]:
         kind = StreamKind(kind)
         entry = self.manifest["devices"][device]["streams"].get(kind.value, {})
-        return list(entry.get("chunks", []))
+        return list(entry.get("chunks") or [])
 
     def iter_chunks(self, device: str, kind: StreamKind | str) -> Iterator[NDArray[Any]]:
         kind = StreamKind(kind)

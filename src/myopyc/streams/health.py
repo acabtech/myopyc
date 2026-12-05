@@ -175,6 +175,7 @@ class RateTracker:
             key = (device, kind)
             prev = self._prev.get(key)
             measured = prev is not None and dt > 0
+            delta = 0
             if prev is None or dt <= 0:
                 observed = 0.0
             else:
@@ -182,7 +183,6 @@ class RateTracker:
                 delta = max(0, total - last_total)
                 observed = delta / dt
             self._prev[key] = (total, now)
-            delta = max(0, total - last_total) if prev is not None else 0
             results.append(
                 StreamHealth(
                     kind=kind,

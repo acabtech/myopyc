@@ -391,7 +391,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     from myopyc.recorder.reader import find_sessions
 
     config = load_config()
-    root = args.output_dir or config.recorder.output_dir
+    root = Path(args.output_dir or config.recorder.output_dir).expanduser()
     sessions = find_sessions(root)
     if not sessions:
         print(f"no sessions under {root}")

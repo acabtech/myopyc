@@ -215,7 +215,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.notch_action = QtGui.QAction("Notch 60 Hz", self)
         self.notch_action.setCheckable(True)
-        self.notch_action.setChecked(abs(float(self.config.ui.notch_hz) - 60.0) < 1e-6)
+        self.notch_action.setChecked(bool(self.config.ui.notch_enabled))
         self.notch_action.toggled.connect(self._toggle_notch)
         toolbar.addAction(self.notch_action)
 
@@ -385,8 +385,12 @@ class MainWindow(QtWidgets.QMainWindow):
             imu_window_s=self.config.ui.imu_window_s,
         )
         view.emg.set_derived_visible(self.config.ui.derived_channels)
-        # Apply the configured notch; non-positive disables it (set_notch_hz semantics).
-        view.emg.set_notch_hz(self.config.ui.notch_hz)
+        # Apply the configured notch; non-positive disables it (set_notch_hz
+        # semantics), and the user's notch-off toggle is honored on reload.
+        if self.config.ui.notch_enabled:
+            view.emg.set_notch_hz(self.config.ui.notch_hz)
+        else:
+            view.emg.set_notch_hz(0.0)
         return view
 
     def _on_playback_scrub(self, value: int) -> None:
@@ -601,14 +605,22 @@ class MainWindow(QtWidgets.QMainWindow):
     def _toggle_notch(self, checked: bool) -> None:
         """Set per-channel notch frequency used by derived EMG overlays."""
 
-        # Round-trip the configured frequency instead of hardcoding 60 Hz;
-        # unchecking disables notching (0), matching set_notch_hz semantics.
-        notch_hz = float(self.config.ui.notch_hz) if checked else 0.0
-        if checked and (notch_hz <= 0.0 or not math.isfinite(notch_hz)):
-            notch_hz = 60.0
-        self.config.ui.notch_hz = notch_hz
+        # Keep the applied toggle separate from the configured frequency:
+        # unchecking applies no notching to the views but does NOT persist 0.0
+        # into notch_hz (which would lose a custom frequency); only
+        # notch_enabled records the off state. notch_hz is only ever set to a
+        # positive, finite value.
+        self.config.ui.notch_enabled = checked
+        notch_hz = float(self.config.ui.notch_hz)
+        if checked:
+            if notch_hz <= 0.0 or not math.isfinite(notch_hz):
+                notch_hz = 60.0
+                self.config.ui.notch_hz = notch_hz
+            applied = notch_hz
+        else:
+            applied = 0.0
         for view in self._views.values():
-            view.emg.set_notch_hz(notch_hz)
+            view.emg.set_notch_hz(applied)
         try:
             save_config(self.config)
         except OSError:

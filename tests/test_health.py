@@ -284,3 +284,27 @@ def test_stalled_stream_still_warns_regardless_of_connection() -> None:
     assert stalled.warns is True
     assert stalled.status == "stalled"
     assert format_status_line([stalled], dropped=0).startswith("⚠")
+
+
+def test_observe_dt_nonpositive_on_subsequent_tick_no_unbound_local() -> None:
+    """#41: dt <= 0 on a later observation must not raise UnboundLocalError."""
+    tracker = RateTracker()
+    tracker.observe("left", {StreamKind.EMG: 100}, now=1.0, dt=1.0)
+
+    # dt == 0 on a subsequent tick
+    results = {s.kind: s for s in tracker.observe("left", {StreamKind.EMG: 150}, now=1.0, dt=0.0)}
+    emg = results[StreamKind.EMG]
+    assert emg.observed_hz == 0.0
+    assert emg.measured is False
+    assert emg.delta == 0
+
+    # dt < 0 on a subsequent tick
+    results = {s.kind: s for s in tracker.observe("left", {StreamKind.EMG: 200}, now=0.5, dt=-1.0)}
+    emg = results[StreamKind.EMG]
+    assert emg.observed_hz == 0.0
+    assert emg.measured is False
+    assert emg.delta == 0
+
+    # and normal measurement still works afterwards
+    results = {s.kind: s for s in tracker.observe("left", {StreamKind.EMG: 250}, now=1.5, dt=1.0)}
+    assert results[StreamKind.EMG].observed_hz == pytest.approx(50.0)

@@ -668,3 +668,56 @@ def test_on_emg_two_samples_distinct_monotonic_timestamps(monkeypatch) -> None:
     # sample1 -> first row, sample2 -> second row
     assert list(rows["ch1"]) == [0, 8]
     assert source._emg_seq == 2
+
+
+# ---------------------------------------------------------------- issue #45
+def _wedged_adapter(alive: bool, events: list) -> adapter_mod.DlMyoSource:
+    source = adapter_mod.DlMyoSource.__new__(adapter_mod.DlMyoSource)
+    source.info = DeviceInfo(key="real", label="Real", mac="D2:3B:85:94:32:8E", name="Myo")
+    source._loop = None
+    source._stop_event = None
+    source._stop_requested = True
+
+    class _Thread:
+        def is_alive(self) -> bool:
+            return alive
+
+        def join(self, timeout: float | None = None) -> None:
+            return None
+
+    source._thread = _Thread()  # type: ignore[assignment]
+    source._status = lambda key, status, msg: events.append((key, status, msg))
+    return source
+
+
+def test_stop_reports_wedged_thread_not_stopped() -> None:
+    """#45: stop() must not claim 'stopped' when the BLE thread survives join."""
+
+    events: list = []
+    source = _wedged_adapter(alive=True, events=events)
+    source.stop()
+    statuses = [e[1] for e in events]
+    assert "stopping" in statuses
+    assert "stopped" not in statuses
+
+
+def test_stop_reports_stopped_when_thread_exits() -> None:
+    events: list = []
+    source = _wedged_adapter(alive=False, events=events)
+    source.stop()
+    assert events[-1][1] == "stopped"
+
+
+def test_start_rejects_explicitly_when_thread_still_alive() -> None:
+    """#45: start() must not silently no-op on a wedged thread."""
+
+    events: list = []
+    source = _wedged_adapter(alive=True, events=events)
+    original_thread = source._thread
+    source._stop_requested = True
+
+    source.start()
+
+    assert source._thread is original_thread  # no new thread started
+    assert source._stop_requested is True  # not silently reset
+    assert any(e[1] in ("stopping", "error") for e in events)  # explicit status
