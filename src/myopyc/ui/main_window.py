@@ -429,6 +429,11 @@ class MainWindow(QtWidgets.QMainWindow):
             # a device added now would be silently dropped from the session.
             self.statusBar().showMessage("stop the current recording before adding armbands", 4000)
             return
+        if self._playback is not None and self._playback.active:
+            # Guard before mutating the manager: a device registered here would
+            # survive playback close and start streaming once it ends.
+            self.statusBar().showMessage("close playback before adding armbands", 4000)
+            return
         try:
             label = (
                 ("Left", "Right")[len(self.manager.keys)] if len(self.manager.keys) < 2 else None
@@ -522,6 +527,11 @@ class MainWindow(QtWidgets.QMainWindow):
             # The running SessionRecorder has a fixed device set; samples from
             # a device added now would be silently dropped from the session.
             self.statusBar().showMessage("stop the current recording before adding armbands", 4000)
+            return
+        if self._playback is not None and self._playback.active:
+            # Guard before mutating the manager/config: a BLE device registered
+            # here would survive playback close, MAC binding persisted for good.
+            self.statusBar().showMessage("close playback before adding armbands", 4000)
             return
         try:
             info = self.manager.add_ble(mac, label)

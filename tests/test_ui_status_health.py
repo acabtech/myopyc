@@ -252,6 +252,60 @@ def test_gesture_annotation_config_persisted(qapp: QtWidgets.QApplication, tmp_p
         _close(window)
 
 
+# ------------------------------------------------------------------ add-device guards
+def test_add_simulated_blocked_while_playback_active(qapp: QtWidgets.QApplication) -> None:
+    """Playback must reject adding armbands *before* mutating the manager."""
+
+    window = MainWindow(_config(), simulate=0)
+    try:
+        assert window._playback is not None
+        from typing import cast
+
+        from myopyc.recorder.reader import SessionData
+
+        window._playback._session = cast(
+            SessionData, object()
+        )  # forces .active, like open_session()
+        window._add_simulated()
+
+        assert window.manager.keys == []
+        assert window.statusBar().currentMessage() == "close playback before adding armbands"
+    finally:
+        _close(window)
+
+
+def test_connect_ble_blocked_while_playback_active(
+    qapp: QtWidgets.QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Playback must reject BLE connects before mutating manager *and* config."""
+
+    saved: list = []
+    monkeypatch.setattr("myopyc.ui.main_window.save_config", lambda config: saved.append(config))
+    monkeypatch.setattr(
+        "myopyc.ui.main_window.QtWidgets.QMessageBox.warning",
+        lambda *args, **kwargs: saved.append("warning"),
+    )
+
+    window = MainWindow(_config(), simulate=0)
+    try:
+        assert window._playback is not None
+        from typing import cast
+
+        from myopyc.recorder.reader import SessionData
+
+        window._playback._session = cast(
+            SessionData, object()
+        )  # forces .active, like open_session()
+        window._connect_ble_device("AA:BB:CC:DD:EE:FF", "Left")
+
+        assert window.manager.keys == []
+        assert not window.config.devices
+        assert saved == []  # neither save_config nor an error dialog ran
+        assert window.statusBar().currentMessage() == "close playback before adding armbands"
+    finally:
+        _close(window)
+
+
 # ------------------------------------------------------------------ markers
 def _recording_window(qapp: QtWidgets.QApplication, tmp_path) -> MainWindow:
     """A MainWindow with a real (simulated-device) recording running."""
