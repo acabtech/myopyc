@@ -263,7 +263,9 @@ def test_add_simulated_blocked_while_playback_active(qapp: QtWidgets.QApplicatio
 
         from myopyc.recorder.reader import SessionData
 
-        window._playback._session = cast(SessionData, object())  # forces .active, like open_session()
+        window._playback._session = cast(
+            SessionData, object()
+        )  # forces .active, like open_session()
         window._add_simulated()
 
         assert window.manager.keys == []
@@ -291,7 +293,9 @@ def test_connect_ble_blocked_while_playback_active(
 
         from myopyc.recorder.reader import SessionData
 
-        window._playback._session = cast(SessionData, object())  # forces .active, like open_session()
+        window._playback._session = cast(
+            SessionData, object()
+        )  # forces .active, like open_session()
         window._connect_ble_device("AA:BB:CC:DD:EE:FF", "Left")
 
         assert window.manager.keys == []
