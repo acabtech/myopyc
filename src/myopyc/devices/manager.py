@@ -108,6 +108,15 @@ class DeviceManager:
             self._battery[info.key] = None
             self._counts[info.key] = {kind: 0 for kind in StreamKind}
 
+    def _unregister(self, key: str) -> None:
+        with self._lock:
+            self._sources.pop(key, None)
+            self._info.pop(key, None)
+            self._state.pop(key, None)
+            self._detail.pop(key, None)
+            self._battery.pop(key, None)
+            self._counts.pop(key, None)
+
     # ------------------------------------------------------------------ device creation
     def add_simulated(self, label: str | None = None, *, mac: str | None = None) -> DeviceInfo:
         # The capacity check, registration and _sources write happen under one
@@ -122,13 +131,19 @@ class DeviceManager:
                 key=key, label=label, mac=mac or f"SIM-{key.upper()}", name="Simulated Myo"
             )
             self._register(info)
-            self._sources[key] = SimulatedSource(
-                info,
-                self._emit,
-                self._on_status,
-                seed=sum(ord(char) for char in key),
-                battery=self._on_battery,
-            )
+            try:
+                self._sources[key] = SimulatedSource(
+                    info,
+                    self._emit,
+                    self._on_status,
+                    seed=sum(ord(char) for char in key),
+                    battery=self._on_battery,
+                )
+            except Exception:
+                # Construction failed: roll back so no phantom entry occupies a
+                # MAX_DEVICES slot (and remove() has nothing to stop).
+                self._unregister(key)
+                raise
             return info
 
     def add_ble(self, mac: str, label: str) -> DeviceInfo:
@@ -140,7 +155,15 @@ class DeviceManager:
             key = unique_key(label, set(self._info))
             info = DeviceInfo(key=key, label=label, mac=mac, name="Myo")
             self._register(info)
-            self._sources[key] = DlMyoSource(info, self._emit, self._on_status, self._on_battery)
+            try:
+                self._sources[key] = DlMyoSource(
+                    info, self._emit, self._on_status, self._on_battery
+                )
+            except Exception:
+                # Missing MAC / dl-myo extra: roll back so no phantom entry
+                # occupies a MAX_DEVICES slot (and remove() has nothing to stop).
+                self._unregister(key)
+                raise
             return info
 
     # ------------------------------------------------------------------ lifecycle

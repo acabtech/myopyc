@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from myopyc.devices import adapter as adapter_mod
+from myopyc.devices import manager as manager_mod
 from myopyc.devices.manager import MAX_DEVICES, DeviceManager
 from myopyc.devices.model import DeviceInfo, SampleBatch
 from myopyc.devices.simulator import SimulatedSource
@@ -263,6 +264,81 @@ def test_remove_device() -> None:
     manager.remove(info.key)
     assert manager.keys == []
     assert not manager.has(info.key)
+
+
+def _broken_source(exception: Exception):
+    def factory(*_args, **_kwargs):
+        raise exception
+
+    return factory
+
+
+def test_add_ble_failure_rolls_back_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A DlMyoSource construction failure must not leak a phantom registration.
+
+    Without the ``dl-myo`` extra (or with a missing MAC) the source constructor
+    raises *after* ``_register``; the phantom entry previously stayed in the
+    manager, permanently consuming one MAX_DEVICES slot with no source.
+    """
+
+    monkeypatch.setattr(
+        manager_mod,
+        "DlMyoSource",
+        _broken_source(RuntimeError("dl-myo not installed. Install the hardware extra")),
+    )
+    manager = DeviceManager()
+    try:
+        manager.add_ble("AA:BB:CC:DD:EE:FF", "Left")
+    except RuntimeError as exc:
+        assert "dl-myo" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected the source construction failure to propagate")
+
+    assert manager.keys == []
+    assert not manager.has("left")
+
+    # The cap was not consumed: both slots are still available.
+    left = manager.add_simulated("Left")
+    right = manager.add_simulated("Right")
+    try:
+        assert set(manager.keys) == {left.key, right.key}
+    finally:
+        manager.stop_all()
+
+
+def test_add_simulated_failure_rolls_back_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same rollback guarantee when a SimulatedSource cannot be constructed."""
+
+    real_source = manager_mod.SimulatedSource
+    calls: list[int] = []
+
+    def flaky_source(*args, **kwargs):
+        # Fail the first construction only, so the recovery add below exercises
+        # the real source again.
+        if not calls:
+            calls.append(1)
+            raise ValueError("boom")
+        return real_source(*args, **kwargs)
+
+    monkeypatch.setattr(manager_mod, "SimulatedSource", flaky_source)
+    manager = DeviceManager()
+    try:
+        manager.add_simulated("Left")
+    except ValueError as exc:
+        assert "boom" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected the source construction failure to propagate")
+
+    assert manager.keys == []
+    assert not manager.has("left")
+
+    # The cap was not consumed: both slots are still available.
+    left = manager.add_simulated("Left")
+    right = manager.add_simulated("Right")
+    try:
+        assert set(manager.keys) == {left.key, right.key}
+    finally:
+        manager.stop_all()
 
 
 # ------------------------------------------------------------------ battery paths
