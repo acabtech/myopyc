@@ -14,7 +14,11 @@ rewriting chunk data* (chunks are immutable once written). Unlisted or unreadabl
 files are moved aside into a quarantine folder; manifest entries that do not
 correspond to a readable, correctly sized chunk file are dropped. Sample counts
 are then recomputed from the surviving chunks and the manifest is rewritten
-atomically. A session interrupted mid-recording has its status changed to
+atomically. Quarantine moves are committed only after the manifest rewrite
+succeeds: if the manifest write fails, every chunk file is still in place and
+still matches the on-disk manifest, so the next run re-derives the same
+decisions instead of double-counting the loss. A session interrupted
+mid-recording has its status changed to
 ``"repaired"``.
 
 Repaired data through the last complete flush is preserved exactly. The
@@ -170,6 +174,9 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
 
     session_dir = Path(session_dir)
     report = RepairReport()
+    # Two-phase commit: the scan pass only decides what to quarantine; the files
+    # are actually moved aside after the rewritten manifest is durably committed.
+    pending_quarantine: list[Path] = []
 
     try:
         manifest = read_manifest(session_dir)
@@ -240,7 +247,7 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
                         "repair-quarantined",
                     )
                     if not dry_run:
-                        _quarantine(session_dir, path, report)
+                        pending_quarantine.append(path)
                     continue
                 survivors.append(chunk)
             if chunks_was_null or len(survivors) != len(original_chunks):
@@ -266,7 +273,7 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
             report.orphaned.append(rel)
             report.changed = True
             if not dry_run:
-                _quarantine(session_dir, path, report)
+                pending_quarantine.append(path)
 
     # 3. A session interrupted mid-recording becomes "repaired" once we have
     #    reconciled its chunks, so it is never mistaken for an active capture.
@@ -284,6 +291,13 @@ def repair_session(session_dir: Path | str, *, dry_run: bool = False) -> RepairR
         if not _manifest_backed_up(session_dir):
             _backup_manifest(session_dir)
         write_manifest(session_dir, manifest)
+        # The manifest is durably committed and no longer references the
+        # quarantined chunks, so their files can now be moved aside. If
+        # write_manifest raised above, every pending file is still at its
+        # original path and still matches the on-disk manifest, so the next
+        # run re-derives the same decisions without double-counting the loss.
+        for path in pending_quarantine:
+            _quarantine(session_dir, path, report)
 
     if report.changed:
         log.info(
