@@ -261,3 +261,36 @@ def test_stop_records_incomplete_status_when_buffers_cannot_be_flushed(
 
     # Downstream tooling surfaces the distinct status instead of a clean stop.
     assert SessionReader(session_dir).summary()["status"] == "stopped_incomplete"
+
+
+# ---------------------------------------------------------------- issue #46
+
+
+def test_stopped_incomplete_session_can_be_resumed(tmp_path: Path, monkeypatch) -> None:
+    """Issue #46: sessions stop() finalised as incomplete can be resumed."""
+
+    recorder = _recorder(tmp_path)
+    recorder.start()
+    recorder.add(make_emg("left", count=2, start_seq=0, t0=1_000_000_000))
+
+    def failing_write(key, arrays):
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(recorder, "_write_chunk", failing_write)
+    session_dir = recorder.stop()
+    assert read_manifest(session_dir)["status"] == "stopped_incomplete"
+
+    # Disk space freed: the continuation must resume cleanly.
+    resumed = resume_recorder(session_dir, flush_interval_s=0.05)
+    try:
+        resumed.add(make_emg("left", count=2, start_seq=2, t0=1_200_000_000))
+    finally:
+        resumed.stop()
+
+    manifest = read_manifest(session_dir)
+    assert manifest["status"] == "stopped"
+    # The stale pre-resume pending count described never-flushed samples.
+    assert "pending_samples" not in manifest
+    assert manifest["devices"]["left"]["streams"]["emg"]["samples"] == 2
+    data = SessionReader(session_dir).load_stream("left", StreamKind.EMG)
+    assert data["seq"].tolist() == [2, 3]

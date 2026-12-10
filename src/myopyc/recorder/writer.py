@@ -162,6 +162,10 @@ class SessionRecorder:
             if self._resuming:
                 self._manifest["status"] = "recording"
                 self._manifest["stopped_utc"] = None
+                # A pre-resume pending_samples count describes samples that were
+                # never made durable; the continuation's stop() finalisation
+                # re-derives it if the resumed session also ends incomplete.
+                self._manifest.pop("pending_samples", None)
                 now = isoformat(utc_now())
                 self._manifest["resumed_utc"] = now
                 self._manifest["resume_count"] = int(self._manifest.get("resume_count", 0)) + 1
@@ -605,9 +609,10 @@ def resume_recorder(
     report = repair_session(session_dir)
     manifest = read_manifest(session_dir)
     status = manifest.get("status")
-    if status not in {"repaired", "stopped"}:
+    if status not in {"repaired", "stopped", "stopped_incomplete"}:
         raise ValueError(
-            f"session {session_dir.name} has status {status!r}; only repaired/stopped sessions can be resumed"
+            f"session {session_dir.name} has status {status!r}; only repaired/stopped/"
+            "stopped_incomplete sessions can be resumed"
         )
 
     devices = _manifest_devices_for_resume(manifest)

@@ -251,3 +251,46 @@ def test_null_chunks_list_does_not_crash_repair_reader_or_resume(tmp_path: Path)
     write_manifest(session2, m2)
     recorder = resume_recorder(session2)
     recorder.stop()
+
+
+# ---------------------------------------------------------------- issue #49
+
+
+def test_manifest_write_failure_keeps_quarantined_chunks_in_place(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Issue #49: quarantine moves commit only after the manifest rewrite succeeds."""
+
+    session_dir = _record_two_flushes(tmp_path)
+    manifest = read_manifest(session_dir)
+    lost = dict(manifest["devices"]["left"]["streams"]["emg"]["chunks"][-1])
+    path = session_dir / lost["file"]
+    path.write_bytes(path.read_bytes()[:20])  # valid header, no body
+    on_disk_before = (session_dir / "manifest.json").read_bytes()
+
+    def failing_write(session_dir, manifest):
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr("myopyc.recorder.repair.write_manifest", failing_write)
+    with pytest.raises(OSError, match="simulated disk full"):
+        repair_session(session_dir)
+
+    # Nothing moved: the chunk file still matches the durable manifest entry.
+    assert path.is_file()
+    assert not (session_dir / QUARANTINE_DIR).exists()
+    assert (session_dir / "manifest.json").read_bytes() == on_disk_before
+
+    # The next run re-derives the same decisions and counts the loss once.
+    monkeypatch.setattr("myopyc.recorder.repair.write_manifest", write_manifest)
+    assert repair_session(session_dir).changed is True
+    assert not path.exists()
+    assert (session_dir / QUARANTINE_DIR / lost["file"]).is_file()
+    repaired = read_manifest(session_dir)
+    entry = repaired["devices"]["left"]["streams"]["emg"]
+    assert entry["dropped_samples"] == int(lost["samples"])
+
+    # And the repair is idempotent afterwards (no double-counted loss).
+    assert repair_session(session_dir).changed is False
+    assert read_manifest(session_dir)["devices"]["left"]["streams"]["emg"][
+        "dropped_samples"
+    ] == int(lost["samples"])
