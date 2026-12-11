@@ -263,7 +263,7 @@ class SessionsDock(QtWidgets.QDockWidget):
             answer = str(text)
         name = answer.strip()
         if not name or "/" in name or "\\" in name or name.startswith("."):
-            self.message.emit(f"invalid session name: {new_name!r}")
+            self.message.emit(f"invalid session name: {name!r}")
             return None
         target = directory.with_name(name)
         if target.exists():
