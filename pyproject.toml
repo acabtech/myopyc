@@ -19,7 +19,7 @@ classifiers = [
 
 dependencies = [
     "numpy>=1.26",
-    "pyside6>=6.6,<6.9",
+    "pyside6>=6.6,<6.13",
     "pyqtgraph>=0.13.3,<0.14",
     "tomli-w>=1.0",
 ]
