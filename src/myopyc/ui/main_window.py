@@ -75,6 +75,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._status_label: QtWidgets.QLabel | None = None
         self._playback_bar: PlaybackBar | None = None
         self._playback: PlaybackController | None = None
+        # Plain-attribute mirror of gesture_action's checked state. The sample
+        # callback runs on device/simulator threads where reading a QWidget
+        # -owned QAction is not thread-safe, so _on_samples reads this instead.
+        self._announce_gestures: bool = bool(self.config.ui.gesture_annotations)
         # Sustained RAM-overflow detection: warn only after repeated drop growth.
         self._drop_prev: int | None = None
         self._drop_increase_streak: int = 0
@@ -317,6 +321,7 @@ class MainWindow(QtWidgets.QMainWindow):
             on_progress=self._on_playback_progress,
         )
         self._playback.message.connect(self.statusBar().showMessage)
+        self._playback.finished.connect(self._on_playback_finished)
         self._playback_bar.scrubbed.connect(self._on_playback_scrub)
         self._playback_bar.play_toggled.connect(self._on_playback_toggle)
         self._playback_bar.stopped.connect(self._on_playback_stopped)
@@ -392,6 +397,16 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             view.emg.set_notch_hz(0.0)
         return view
+
+    def _on_playback_finished(self) -> None:
+        """Playback reached the session's end: sync the bar's Play state.
+
+        Without this the bar stays checked after a natural end, and
+        ``_on_playback_toggle`` sees matching states, so the first click
+        only unchecks the bar instead of restarting playback.
+        """
+        if self._playback_bar is not None:
+            self._playback_bar.set_playing(False)
 
     def _on_playback_scrub(self, value: int) -> None:
         assert self._playback is not None
@@ -578,7 +593,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if recorder is not None:
             with contextlib.suppress(KeyError):
                 recorder.add(batch)
-        if batch.kind is StreamKind.EVENT and self.gesture_action.isChecked():
+        if batch.kind is StreamKind.EVENT and self._announce_gestures:
             self._announce_event(batch)
 
     def _announce_event(self, batch: SampleBatch) -> None:
@@ -638,6 +653,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage(f"notch {notch_hz:g} Hz" if checked else "notch off", 4000)
 
     def _toggle_gesture_annotations(self, checked: bool) -> None:
+        self._announce_gestures = checked
         self.config.ui.gesture_annotations = checked
         try:
             save_config(self.config)
@@ -729,8 +745,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.record_action.blockSignals(True)
         self.record_action.setChecked(True)
         self.record_action.blockSignals(False)
+        self.record_action.setText("Stop recording")
         self._refresh_live_markers()
         self._sessions_dock.refresh()
+        self.setWindowTitle(f"myopyc - recording {recorder.session_dir.name}")
         self.statusBar().showMessage(f"resumed recording: {session_dir}", 6000)
         return True
 

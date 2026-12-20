@@ -141,6 +141,8 @@ def test_transport_play_seek_and_end(qapp, tmp_path) -> None:
         on_close_views=lambda: None,
     )
     try:
+        finished: list[bool] = []
+        controller.finished.connect(lambda: finished.append(True))
         assert controller.open_session(recorder.session_dir) is True
 
         # Seek to the middle: window shifts forward, playhead is set.
@@ -155,6 +157,7 @@ def test_transport_play_seek_and_end(qapp, tmp_path) -> None:
         controller._playing = True
         controller._tick()
         assert not controller.playing  # stopped itself at the end
+        assert finished == [True]  # natural end notified (bar sync hook)
         assert controller.position_s == pytest.approx(controller.duration_s, abs=1e-3)
 
         # Play again replays from the top.

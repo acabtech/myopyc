@@ -143,6 +143,8 @@ def test_gui_startup_prompt_resume(qapp, tmp_path: Path) -> None:
         assert window._recorder is not None
         assert window._recorder.session_dir == session_dir
         assert window.record_action.isChecked()
+        assert window.record_action.text() == "Stop recording"
+        assert window.windowTitle() == f"myopyc - recording {session_dir.name}"
         window._recorder.add(make_emg("left", count=1, start_seq=5, t0=1_200_000_000))
         window._stop_recording()
         manifest = read_manifest(session_dir)

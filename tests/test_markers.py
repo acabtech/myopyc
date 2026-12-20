@@ -40,6 +40,24 @@ def test_marker_roundtrip_writer_to_manifest_to_reader(tmp_path) -> None:
     assert reader.load_stream("left", "emg").size == 4
 
 
+def test_constructor_markers_in_initial_manifest(tmp_path) -> None:
+    """Markers passed at construction appear in the manifest start() writes."""
+
+    recorder = SessionRecorder(
+        tmp_path,
+        DEVICES,
+        flush_interval_s=0.05,
+        markers=[Marker(label="pre", t_ns=1)],
+    )
+    recorder.start()
+    manifest = read_manifest(recorder.session_dir)
+    assert manifest["markers"] == [{"label": "pre", "t_ns": 1, "note": ""}]
+    recorder.stop()
+    assert read_manifest(recorder.session_dir)["markers"] == [
+        {"label": "pre", "t_ns": 1, "note": ""}
+    ]
+
+
 def test_add_marker_after_stop_still_persists(tmp_path) -> None:
     """add_marker is valid post-stop: the manifest is rewritten immediately."""
 

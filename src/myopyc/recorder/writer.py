@@ -137,6 +137,11 @@ class SessionRecorder:
                 max_ram_bytes=self.max_ram_bytes,
             )
             self._markers = list(markers or [])
+            if self._markers:
+                # Keep the initial manifest consistent with the resume path:
+                # constructor-provided markers must be present in the snapshot
+                # written by start(), not only after the first flush/stop().
+                self._manifest["markers"] = [m.as_dict() for m in self._markers]
 
     # ------------------------------------------------------------------ lifecycle
     @property
