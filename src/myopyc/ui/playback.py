@@ -134,6 +134,9 @@ class PlaybackController(QtCore.QObject):
 
     #: Emitted with a transient status text (wired to the main status bar).
     message = QtCore.Signal(str)
+    #: Emitted when playback naturally reaches the end of the session, so the
+    #: bar can uncheck Play (the controller stops itself at that point).
+    finished = QtCore.Signal()
 
     def __init__(
         self,
@@ -319,6 +322,7 @@ class PlaybackController(QtCore.QObject):
             self._progress_ns = self._duration_ns
             self._playing = False
             self._timer.stop()
+            self.finished.emit()
         self._render()
 
     # ------------------------------------------------------------------ rendering
