@@ -153,6 +153,7 @@ def _interactive_device_picker(config) -> list[tuple[str, str]] | None:
     import asyncio
 
     from myopyc.devices.discovery import discover_myos, release_bluez_connection
+    from myopyc.devices.manager import MAX_DEVICES
 
     print("scanning for Myo armbands…", flush=True)
     from myopyc.devices.discovery import merge_saved_bindings
@@ -191,6 +192,14 @@ def _interactive_device_picker(config) -> list[tuple[str, str]] | None:
             picks = [found[int(token) - 1] for token in raw.split()]
         except (ValueError, IndexError):
             print("invalid selection; enter numbers between 1 and", len(found), flush=True)
+            continue
+        if len(picks) > MAX_DEVICES:
+            print(
+                "you can select at most",
+                MAX_DEVICES,
+                "armbands; pick again.",
+                flush=True,
+            )
             continue
         devices: list[tuple[str, str]] = []
         for entry in picks:
