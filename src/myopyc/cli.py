@@ -195,7 +195,9 @@ def _interactive_device_picker(config) -> list[tuple[str, str]] | None:
             continue
         if len(picks) > MAX_DEVICES:
             print(
-                "you can select at most", MAX_DEVICES, "armbands; pick again.",
+                "you can select at most",
+                MAX_DEVICES,
+                "armbands; pick again.",
                 flush=True,
             )
             continue
