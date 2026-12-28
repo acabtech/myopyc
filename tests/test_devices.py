@@ -266,6 +266,27 @@ def test_remove_device() -> None:
     assert not manager.has(info.key)
 
 
+def test_late_callbacks_after_remove_do_not_resurrect_state() -> None:
+    """A source callback racing remove() must not re-insert removed state.
+
+    E.g. DlMyoSource.stop() can time out with the BLE thread still
+    delivering: _emit/_on_status/_on_battery must bail out instead of
+    leaving orphaned _counts/_state/_battery rows for a gone device.
+    """
+    manager = DeviceManager()
+    info = manager.add_simulated("Left")
+    manager.remove(info.key)
+
+    manager._emit(_synth(info.key, StreamKind.EMG, 4))
+    manager._on_status(info.key, "streaming", None)
+    manager._on_battery(info.key, 80)
+
+    assert not manager.has(info.key)
+    assert manager.state(info.key) == "idle"
+    assert manager.counts(info.key) == {kind: 0 for kind in StreamKind}
+    assert manager.battery(info.key) is None
+
+
 def _broken_source(exception: Exception):
     def factory(*_args, **_kwargs):
         raise exception
@@ -446,6 +467,19 @@ def test_merge_saved_bindings_adds_remembered_and_dedupes() -> None:
     seen = [DiscoveredMyo("EB:A0:71:06:1D:FD", "Sam's Myo", False)]
     merged = merge_saved_bindings(seen, {"EB:A0:71:06:1D:FD": "Right"})
     assert len(merged) == 1
+    assert merged[0].name == "Sam's Myo"
+    assert merged[0].remembered is False
+
+
+def test_merge_saved_bindings_matches_mac_case_insensitively() -> None:
+    """A lowercase saved binding must not duplicate a discovered uppercase MAC."""
+
+    from myopyc.devices.discovery import DiscoveredMyo, merge_saved_bindings
+
+    seen = [DiscoveredMyo("D2:3B:C1:08:5F:A1", "Sam's Myo", False)]
+    merged = merge_saved_bindings(seen, {"d2:3b:c1:08:5f:a1": "Right"})
+    assert len(merged) == 1
+    assert merged[0].mac == "D2:3B:C1:08:5F:A1"
     assert merged[0].name == "Sam's Myo"
     assert merged[0].remembered is False
 

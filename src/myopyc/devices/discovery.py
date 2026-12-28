@@ -160,10 +160,14 @@ def merge_saved_bindings(
     already bound it once it should still show up in pick lists — waking it
     up (moving it) is often all that is needed.
     """
-    merged = {entry.mac: entry for entry in found}
+    merged = {entry.mac.upper(): entry for entry in found}
     for mac, label in labels_by_mac.items():
-        if mac not in merged:
-            merged[mac] = DiscoveredMyo(mac, label, False, remembered=True)
+        # Bindings may keep the MAC case as entered (config stores it
+        # verbatim), while discovery normalizes uppercase: compare
+        # case-insensitively so a saved binding never duplicates an
+        # already-discovered armband.
+        if mac.upper() not in merged:
+            merged[mac.upper()] = DiscoveredMyo(mac.upper(), label, False, remembered=True)
     return sorted(merged.values(), key=lambda m: m.mac)
 
 
