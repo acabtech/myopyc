@@ -144,6 +144,8 @@ class PlaybackController(QtCore.QObject):
         *,
         emg_window_s: float,
         imu_window_s: float,
+        derived_channels: bool = False,
+        notch_hz: float = 0.0,
         on_mount_views,
         on_close_views,
         on_progress=None,
@@ -155,13 +157,18 @@ class PlaybackController(QtCore.QObject):
         widget and shows the playback bar. ``on_close_views()`` restores the
         live views when playback ends. ``on_progress(current_s, total_s,
         fraction)`` runs after every render so the bar can track the playhead.
-        All three are injected so the controller stays widget-agnostic and
-        offscreen-testable.
+        ``derived_channels``/``notch_hz`` carry the current overlay config (the
+        resolved notch frequency, ``0.0`` when disabled) so playback views match
+        the live views' derived-channel/notch state on mount.
+        All three callbacks are injected so the controller stays widget-agnostic
+        and offscreen-testable.
         """
 
         super().__init__(parent)
         self._emg_window_s = emg_window_s
         self._imu_window_s = imu_window_s
+        self._derived_channels = derived_channels
+        self._notch_hz = notch_hz
         self._on_mount_views = on_mount_views
         self._on_close_views = on_close_views
         self._on_progress = on_progress or (lambda *_: None)
@@ -237,6 +244,11 @@ class PlaybackController(QtCore.QObject):
                 emg_window_s=self._emg_window_s,
                 imu_window_s=self._imu_window_s,
             )
+            # Honor the current overlay config, matching MainWindow._make_view
+            # for live views; the toolbar toggles apply to whatever views are
+            # open, so playback starts consistent with the live state.
+            view.emg.set_derived_visible(self._derived_channels)
+            view.emg.set_notch_hz(self._notch_hz)
             view.status_label.setText("playback")
             self._views[key] = view
             for stream in device.streams.values():

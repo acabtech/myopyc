@@ -316,6 +316,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self,
             emg_window_s=self.config.ui.emg_window_s,
             imu_window_s=self.config.ui.imu_window_s,
+            derived_channels=self.config.ui.derived_channels,
+            # Resolved like _make_view(): notch frequency only when enabled.
+            notch_hz=float(self.config.ui.notch_hz) if self.config.ui.notch_enabled else 0.0,
             on_mount_views=self._mount_playback_views,
             on_close_views=self._close_playback_views,
             on_progress=self._on_playback_progress,
@@ -593,7 +596,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if recorder is not None:
             with contextlib.suppress(KeyError):
                 recorder.add(batch)
-        if batch.kind is StreamKind.EVENT and self._announce_gestures:
+        if (
+            batch.kind is StreamKind.EVENT
+            and self._announce_gestures
+            and not (self._playback is not None and self._playback.active)
+        ):
+            # During playback, self._views are the read-only session views:
+            # never flash live-device gestures onto them.
             self._announce_event(batch)
 
     def _announce_event(self, batch: SampleBatch) -> None:

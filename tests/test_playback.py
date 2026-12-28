@@ -131,6 +131,28 @@ def test_open_session_mounts_views_and_does_not_write(qapp, tmp_path) -> None:
     assert _snapshot(directory) == before  # strictly read-only
 
 
+def test_open_session_applies_derived_and_notch_overlay_config(qapp, tmp_path) -> None:
+    """Playback views start with the live overlay state (derived + notch)."""
+
+    recorder = _recorded_session(tmp_path)
+    controller = PlaybackController(
+        None,
+        emg_window_s=2.0,
+        imu_window_s=4.0,
+        derived_channels=True,
+        notch_hz=60.0,
+        on_mount_views=lambda _name: None,
+        on_close_views=lambda: None,
+    )
+    try:
+        assert controller.open_session(recorder.session_dir) is True
+        view = controller.views["left"]
+        assert all(c.isVisible() for c in view.emg._derived_curves)
+        assert view.emg._notch_hz == pytest.approx(60.0)
+    finally:
+        controller.close_session(silent=True)
+
+
 def test_transport_play_seek_and_end(qapp, tmp_path) -> None:
     recorder = _recorded_session(tmp_path)
     controller = PlaybackController(

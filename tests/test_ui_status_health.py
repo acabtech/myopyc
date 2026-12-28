@@ -236,6 +236,30 @@ def test_gesture_annotation_suppression_toggle(qapp: QtWidgets.QApplication) -> 
         _close(window)
 
 
+def test_gesture_annotations_suppressed_during_playback(qapp: QtWidgets.QApplication) -> None:
+    """A live device streaming during playback must not flash playback views."""
+
+    from typing import cast
+
+    from myopyc.recorder.reader import SessionData
+    from myopyc.streams.schema import EVENT_TYPE_IDS
+
+    window = MainWindow(_config(), simulate=0)
+    try:
+        info = window.manager.add_simulated("Left")
+        window._mount_view(info)
+        view = window._views[info.key]
+        assert window._playback is not None
+        window._playback._session = cast(
+            SessionData, object()
+        )  # forces .active, like open_session()
+
+        window._on_samples(_event(info.key, EVENT_TYPE_IDS["fist"]))
+        assert view.gesture_label.text() == ""  # playback active: no announce
+    finally:
+        _close(window)
+
+
 def test_gesture_annotation_config_persisted(qapp: QtWidgets.QApplication, tmp_path) -> None:
     """The toggle survives a config save/reload round trip."""
 

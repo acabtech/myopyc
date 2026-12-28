@@ -82,8 +82,12 @@ class DeviceManager:
 
     def _emit(self, batch: SampleBatch) -> None:
         with self._lock:
-            counts = self._counts.setdefault(batch.device, {kind: 0 for kind in StreamKind})
-            counts[batch.kind] = counts.get(batch.kind, 0) + int(batch.data.size)
+            # A source callback can arrive after remove() (e.g. DlMyoSource.stop()
+            # timed out and the BLE thread is still delivering): skip the counts
+            # update instead of re-inserting orphaned per-device state.
+            if batch.device in self._sources:
+                counts = self._counts.setdefault(batch.device, {kind: 0 for kind in StreamKind})
+                counts[batch.kind] = counts.get(batch.kind, 0) + int(batch.data.size)
         for callback in list(self._subscribers):
             try:
                 callback(batch)
@@ -92,12 +96,18 @@ class DeviceManager:
 
     def _on_status(self, key: str, state: str, detail: str | None) -> None:
         with self._lock:
+            # Same removed-device guard as _emit(): a late status callback from
+            # a still-running source thread must not resurrect state rows.
+            if key not in self._sources:
+                return
             self._state[key] = state  # type: ignore[assignment]
             self._detail[key] = detail
         log.info("%s: %s%s", key, state, f" ({detail})" if detail else "")
 
     def _on_battery(self, key: str, level: int) -> None:
         with self._lock:
+            if key not in self._sources:
+                return
             self._battery[key] = level
 
     def _register(self, info: DeviceInfo) -> None:
