@@ -217,13 +217,24 @@ def _discover_ble_devices(config) -> list[tuple[str, str]]:
 
     Used when neither ``--simulate`` nor ``--ble`` is given so a plain
     ``myopyc record`` streams from whatever armband is reachable. Saved
-    bindings supply labels; unbound armbands get Left/Right.
+    bindings supply labels; unbound armbands get Left/Right. Only the first
+    MAX_DEVICES armbands connect; extras are skipped with a notice.
     """
     import asyncio
 
     from myopyc.devices.discovery import discover_myos, release_bluez_connection
+    from myopyc.devices.manager import MAX_DEVICES
 
     found = asyncio.run(discover_myos())
+    if len(found) > MAX_DEVICES:
+        # Cap before the release/sleep side effects below: add_ble would
+        # otherwise raise after those side effects had already run.
+        print(
+            f"skipping {len(found) - MAX_DEVICES} of {len(found)} discovered"
+            f" armbands (at most {MAX_DEVICES} armbands can stream at once)",
+            file=sys.stderr,
+        )
+        found = found[:MAX_DEVICES]
     devices: list[tuple[str, str]] = []
     for index, entry in enumerate(found):
         if entry.connected:
@@ -272,7 +283,7 @@ def _resolve_marker_specs(specs: list[MarkerSpec], t0_ns: int) -> list[Marker]:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    from myopyc.devices.manager import DeviceManager
+    from myopyc.devices.manager import MAX_DEVICES, DeviceManager
     from myopyc.recorder.reader import SessionReader
     from myopyc.recorder.writer import SessionRecorder
 
@@ -295,9 +306,19 @@ def _cmd_record(args: argparse.Namespace) -> int:
     elif not args.simulate and not ble:
         # Non-interactive: auto-connect whatever is reachable.
         ble = _discover_ble_devices(config)
-    for _ in range(min(args.simulate, 2)):
+    simulated = min(args.simulate, 2)
+    for _ in range(simulated):
         manager.add_simulated()
-    for mac, label in ble or []:
+    ble = ble or []
+    capacity = MAX_DEVICES - simulated
+    if len(ble) > capacity:
+        print(
+            f"skipping {len(ble) - capacity} of {len(ble)} armbands"
+            f" (at most {MAX_DEVICES} armbands can stream at once)",
+            file=sys.stderr,
+        )
+        ble = ble[:capacity]
+    for mac, label in ble:
         manager.add_ble(mac, label)
     if not manager.keys:
         print("nothing to record: pass --simulate or --ble", file=sys.stderr)

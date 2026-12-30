@@ -211,3 +211,109 @@ def test_sessions_expands_user_in_output_dir(
     out = capsys.readouterr().out
     assert "~" not in out
     assert str(tmp_path / "nonexistent-sessions") in out
+
+
+# ---------------------------------------------------------------- issue #68
+
+
+class _FakeManager:
+    """Records add_ble calls so the CLI device cap can be asserted."""
+
+    def __init__(self) -> None:
+        self.added: list[tuple[str, str]] = []
+
+    @property
+    def keys(self) -> list[str]:
+        return [f"arm{i}" for i in range(len(self.added))]
+
+    def add_ble(self, mac: str, label: str) -> None:
+        self.added.append((mac, label))
+
+    def add_simulated(self, label: str | None = None, **_kwargs: Any) -> None:
+        self.added.append((f"SIM-{len(self.added)}", label or f"Arm {len(self.added) + 1}"))
+
+    def meta(self) -> dict[str, dict[str, str]]:
+        return {
+            f"arm{i}": {"label": label, "mac": mac} for i, (mac, label) in enumerate(self.added)
+        }
+
+    def subscribe(self, _callback: Any) -> None:
+        pass
+
+    def start_all(self) -> None:
+        pass
+
+    def stop_all(self) -> None:
+        pass
+
+
+def test_record_caps_ble_list_at_max_devices(tmp_path: Path, monkeypatch, capsys) -> None:
+    """An oversized --ble list is truncated to MAX_DEVICES, not a traceback.
+
+    Before #68 the third add_ble raised RuntimeError uncaught, aborting
+    `record` after the first two devices had already been registered.
+    """
+    monkeypatch.setattr("myopyc.devices.manager.DeviceManager", _FakeManager)
+    calls = {"n": 0}
+
+    def fake_monotonic() -> float:
+        value = float(calls["n"])
+        calls["n"] += 1
+        return value
+
+    monkeypatch.setattr("myopyc.cli.time.monotonic", fake_monotonic)
+    monkeypatch.setattr("myopyc.cli.time.sleep", lambda _s: None)
+
+    code = main(
+        [
+            "record",
+            "--max-seconds",
+            "0.5",
+            "--output-dir",
+            str(tmp_path),
+            "--ble",
+            "aa:aa:00:00:00:01=Left",
+            "--ble",
+            "aa:aa:00:00:00:02=Right",
+            "--ble",
+            "aa:aa:00:00:00:03=Extra",
+        ]
+    )
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "skipping 1 of 3 armbands" in err
+    assert "at most 2 armbands can stream at once" in err
+
+
+def test_record_skips_ble_when_simulate_fills_cap(monkeypatch, capsys, tmp_path: Path) -> None:
+    """--simulate 2 plus --ble entries never hits the add_ble RuntimeError."""
+    monkeypatch.setattr("myopyc.devices.manager.DeviceManager", _FakeManager)
+    calls = {"n": 0}
+
+    def fake_monotonic() -> float:
+        value = float(calls["n"])
+        calls["n"] += 1
+        return value
+
+    monkeypatch.setattr("myopyc.cli.time.monotonic", fake_monotonic)
+    monkeypatch.setattr("myopyc.cli.time.sleep", lambda _s: None)
+
+    code = main(
+        [
+            "record",
+            "--max-seconds",
+            "0.5",
+            "--simulate",
+            "2",
+            "--output-dir",
+            str(tmp_path),
+            "--ble",
+            "aa:aa:00:00:00:03=Extra",
+        ]
+    )
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "skipping 1 of 1 armbands" in err
+    assert "at most 2 armbands can stream at once" in err
